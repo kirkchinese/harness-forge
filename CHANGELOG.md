@@ -2,6 +2,14 @@
 
 All notable changes to Harness Forge are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.6.2 - 2026-12-03
+
+**Get plugins** fetches from git on Windows in DSH's desktop app.
+
+### Fixed
+
+- **Get plugins on Windows in DSH's desktop app.** Fetching a plugin from git failed every time with `EPERM, Permission denied`: git writes the pack files of a checkout read-only, and the runtime of DSH's desktop app refuses to remove a folder that holds one. Read-only files are now cleared before such a folder is removed, without following links, and a transient error is retried. The cache sweep and **Remove** (a plugin's data folder) clear them too, so the folders a failed fetch left behind in 0.6.1 go on the next **Get plugins**. Reported and fixed by [TerinAd](https://github.com/TerinAd) in [#23](https://github.com/kirkchinese/harness-forge/issues/23) and [#24](https://github.com/kirkchinese/harness-forge/pull/24).
+
 ## 0.6.1 - 2026-12-01
 
 Two fixes for Claude Code hooks: a hook that announces it runs in the background, and a hook handler that uses an option its plugin never declares. Both came from [Beehtrix](https://github.com/Beehtrix), the first outside contributor since 0.6.0 asked for help.
