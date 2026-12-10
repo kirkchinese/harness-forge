@@ -256,7 +256,7 @@
   "saving": "正在保存…",
   "saved": "已保存。",
   "contextTitle": "项目说明",
-  "contextLead": "当前项目的 CLAUDE.md 和 AGENTS.md 文件会加入新会话。",
+  "contextLead": "分别控制 Claude Code 的 CLAUDE.md 与 Codex 的全局 AGENTS.md 注入，避免与 DSH 或记忆插件重复加载。",
   "contextActive": "加入新会话的文件：",
   "contextYielding": "{name} 会处理这些文件，所以 Harness Forge 交给它来做。",
   "contextNone": "当前项目中没有找到说明文件。",
@@ -324,5 +324,15 @@
   "configureSave": "保存并重启相关部件",
   "configureSaved": "已保存 {name} 的选项，用到它们的部件已重新启动。",
   "configureStillUnset": "已保存 {name} 的选项。仍需填写：{keys}。",
-  "configureAfterInstall": "{name} 有些部件要先填写选项才能启动。"
+  "configureAfterInstall": "{name} 有些部件要先填写选项才能启动。",
+  "contextClaudeSwitch": "注入 Claude Code 指令文件（CLAUDE.md）",
+  "contextClaudeHint": "读取 DSH 自己不加载的 ~/.claude/CLAUDE.md、.claude/CLAUDE.md 和 @path 导入。如果你的记忆插件已经自动注入 CLAUDE.md，请关闭此项。",
+  "contextClaudeOff": "已关闭：Harness Forge 不会注入 CLAUDE.md 文件。",
+  "contextClaudeNone": "当前项目中没有找到需要补充加载的 CLAUDE.md 文件。",
+  "contextCodexSwitch": "注入 Codex 全局指令文件（~/.codex/AGENTS.md）",
+  "contextCodexHint": "控制 ~/.codex/AGENTS.override.md 或 ~/.codex/AGENTS.md 的注入。如果你不需要它，或担心与其他插件重复注入，请关闭此项。",
+  "contextCodexImported": "已由迁移的 Codex 用户配置注入（不会重复注入）：",
+  "contextCodexOff": "已关闭：Harness Forge 不会注入 Codex 的全局 AGENTS.md。",
+  "contextCodexOffImported": "已关闭：不会注入 ~/.codex/AGENTS.md（已迁移的 Codex 用户配置中的注入也会一并关闭）。",
+  "contextCodexNone": "未找到 ~/.codex/AGENTS.md 或 AGENTS.override.md。"
 }

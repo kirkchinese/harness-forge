@@ -13,7 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { assess, claudeSettingsStatusLine, claudeStatusLineProvider, discoverPlugins, pluginId, type CompatibilityVector, type DiscoveredMarketplace, type DiscoveredPlugin, type DiscoveryWarning, type ForeignPlugin, type Gap, type PluginIdProblem, type SourceId } from '@kirkchinese/harness-forge-core'
 import { followedItemOf, itemOf, migratable, overviewOf, qualifyDuplicateNames, unreadableItemOf, type AdapterCoverage, type Overview, type OverviewItem } from './overview.js'
 import { adapterCoverage, enabledAdapters, type PluginManagerLike } from './adapter-coverage.js'
-import { readSettings, writeSettings, type HarnessSettings } from './settings.js'
+import { instructionSettings, readSettings, writeSettings, type HarnessSettings, type InstructionSettings } from './settings.js'
 import { messageOf } from '../shared/util.js'
 import { dshService, type DshService } from '../dsh/host.js'
 import type { HarnessForge } from '../forge/service.js'
@@ -121,6 +121,7 @@ export class Workbench {
     readonly discoveryRoots?: unknown
     readonly autoDiscover?: unknown
     readonly contextBudgetTokens?: unknown
+    readonly instructions?: unknown
   }): HarnessSettings {
     const current = this.settings()
     const roots = Array.isArray(input.discoveryRoots)
@@ -129,16 +130,27 @@ export class Workbench {
           .map(value => resolve(value)))]
       : current.discoveryRoots
     const autoDiscover = typeof input.autoDiscover === 'boolean' ? input.autoDiscover : current.autoDiscover
-    const contextBudgetTokens = typeof input.contextBudgetTokens === 'number'
-      && Number.isFinite(input.contextBudgetTokens)
-      && input.contextBudgetTokens > 0
-      ? Math.round(input.contextBudgetTokens)
+    const contextBudgetTokens = input.contextBudgetTokens === undefined
+      ? current.contextBudgetTokens
+      : typeof input.contextBudgetTokens === 'number'
+        && Number.isFinite(input.contextBudgetTokens)
+        && input.contextBudgetTokens > 0
+        ? Math.round(input.contextBudgetTokens)
+        : undefined
+    const rawInstructions = typeof input.instructions === 'object' && input.instructions !== null && !Array.isArray(input.instructions)
+      ? input.instructions as Record<string, unknown>
       : undefined
+    const currentInstructions = instructionSettings(current)
+    const instructions: InstructionSettings = {
+      claude: typeof rawInstructions?.['claude'] === 'boolean' ? rawInstructions['claude'] : currentInstructions.claude,
+      codex: typeof rawInstructions?.['codex'] === 'boolean' ? rawInstructions['codex'] : currentInstructions.codex,
+    }
     const next: HarnessSettings = {
       schemaVersion: 1,
       discoveryRoots: roots.length > 0 ? roots : current.discoveryRoots,
       autoDiscover,
       ...(contextBudgetTokens !== undefined ? { contextBudgetTokens } : {}),
+      instructions,
     }
     writeSettings(this.installs.statePath, next)
     return next

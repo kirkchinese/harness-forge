@@ -8,12 +8,35 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { defaultDiscoveryRoots } from '@kirkchinese/harness-forge-core'
 
+/** Which instruction files Harness Forge injects into new sessions. */
+export interface InstructionSettings {
+  /** Claude Code's instruction files (`~/.claude/CLAUDE.md`, `.claude/CLAUDE.md`, `@path` imports). */
+  readonly claude: boolean
+  /** Codex's global instructions (`~/.codex/AGENTS.override.md` / `AGENTS.md`). */
+  readonly codex: boolean
+}
+
+export const DEFAULT_INSTRUCTION_SETTINGS: InstructionSettings = {
+  claude: true,
+  codex: true,
+}
+
 /** User-visible workbench settings. */
 export interface HarnessSettings {
   readonly schemaVersion: 1
   readonly discoveryRoots: readonly string[]
   readonly autoDiscover: boolean
   readonly contextBudgetTokens?: number
+  /** Independent toggles for Claude (`CLAUDE.md`) and Codex (`AGENTS.md`) instruction injection. */
+  readonly instructions?: InstructionSettings
+}
+
+/** Normalized instruction toggles with defaults applied. */
+export function instructionSettings(settings: Pick<HarnessSettings, 'instructions'> | undefined): InstructionSettings {
+  return {
+    claude: settings?.instructions?.claude ?? DEFAULT_INSTRUCTION_SETTINGS.claude,
+    codex: settings?.instructions?.codex ?? DEFAULT_INSTRUCTION_SETTINGS.codex,
+  }
 }
 
 /**
@@ -26,6 +49,7 @@ export function defaultSettings(): HarnessSettings {
     schemaVersion: 1,
     discoveryRoots: defaultDiscoveryRoots(),
     autoDiscover: true,
+    instructions: { ...DEFAULT_INSTRUCTION_SETTINGS },
   }
 }
 
@@ -52,11 +76,19 @@ export function readSettings(statePath: string): HarnessSettings {
   const contextBudgetTokens = typeof record['contextBudgetTokens'] === 'number' && Number.isFinite(record['contextBudgetTokens']) && record['contextBudgetTokens'] > 0
     ? Math.round(record['contextBudgetTokens'])
     : undefined
+  const rawInstructions = typeof record['instructions'] === 'object' && record['instructions'] !== null && !Array.isArray(record['instructions'])
+    ? record['instructions'] as Record<string, unknown>
+    : undefined
+  const instructions: InstructionSettings = {
+    claude: typeof rawInstructions?.['claude'] === 'boolean' ? rawInstructions['claude'] : DEFAULT_INSTRUCTION_SETTINGS.claude,
+    codex: typeof rawInstructions?.['codex'] === 'boolean' ? rawInstructions['codex'] : DEFAULT_INSTRUCTION_SETTINGS.codex,
+  }
   return {
     schemaVersion: 1,
     discoveryRoots: roots.length > 0 ? roots : defaults.discoveryRoots,
     autoDiscover,
     ...(contextBudgetTokens !== undefined ? { contextBudgetTokens } : {}),
+    instructions,
   }
 }
 

@@ -25,11 +25,13 @@ describe('workbench settings', () => {
       discoveryRoots: [join(root, 'plugins')],
       autoDiscover: false,
       contextBudgetTokens: 12000,
+      instructions: { claude: false, codex: true },
     })
     const settings = readSettings(statePath)
     expect(settings.discoveryRoots).toEqual([join(root, 'plugins')])
     expect(settings.autoDiscover).toBe(false)
     expect(settings.contextBudgetTokens).toBe(12000)
+    expect(settings.instructions).toEqual({ claude: false, codex: true })
     expect(settingsPathFor(statePath)).toContain('settings.json')
   })
 
@@ -37,5 +39,6 @@ describe('workbench settings', () => {
     const settings = readSettings(join(tempRoot(), '.harness-forge', 'state.json'))
     expect(settings.autoDiscover).toBe(true)
     expect(settings.discoveryRoots.length).toBeGreaterThan(0)
+    expect(settings.instructions).toEqual({ claude: true, codex: true })
   })
 })

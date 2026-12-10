@@ -89,6 +89,21 @@ describe('loadInstructions', () => {
     expect(loadInstructions({ cwd: join(root, 'x'), home, codexHome: join(root, 'codex'), skipCodex: true }).files).toEqual([])
   })
 
+  it('can skip Claude files independently while keeping Codex\'s global instructions', () => {
+    const { root, home } = world({
+      'home/.claude/CLAUDE.md': 'claude-user',
+      'home/proj/.git/HEAD': '',
+      'home/proj/CLAUDE.md': 'claude-proj',
+      'home/proj/.claude/CLAUDE.md': 'claude-dot',
+      'codex/AGENTS.md': 'codex-global',
+    })
+    const codexOnly = loadInstructions({ cwd: join(root, 'home/proj'), home, codexHome: join(root, 'codex'), hostLoads: ['CLAUDE.md'], skipClaude: true })
+    expect(codexOnly.files).toMatchObject([{ kind: 'codex', content: 'codex-global' }])
+    expect(codexOnly.hostFiles).toEqual([])
+    const neither = loadInstructions({ cwd: join(root, 'home/proj'), home, codexHome: join(root, 'codex'), skipClaude: true, skipCodex: true })
+    expect(neither.files).toEqual([])
+  })
+
   it('ignores empty files', () => {
     const { root, home } = world({ 'home/proj/.git/HEAD': '', 'home/proj/CLAUDE.md': '  \n' })
     expect(loadInstructions({ cwd: join(root, 'home/proj'), home }).files).toEqual([])

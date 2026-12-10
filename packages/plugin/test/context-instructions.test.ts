@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { ContextInstructions } from '../src/context/instructions.js'
+import { mountCodexInstructions } from '../src/hooks/codex-user.js'
 import type { HarnessForge } from '../src/forge/service.js'
+import type { InstructionSettings } from '../src/workbench/settings.js'
 
 let root: string
 const saved = { HOME: process.env['HOME'], USERPROFILE: process.env['USERPROFILE'], CODEX_HOME: process.env['CODEX_HOME'] }
@@ -32,7 +34,12 @@ function write(path: string, text: string): string {
 }
 
 /** A Cordis stand-in with the system prompt and working-directory services, and the shared service's `list` and `fault`. */
-function host(options: { recollect?: boolean; cwdOf?: (session: unknown) => string | undefined; codexMounted?: boolean } = {}) {
+function host(options: {
+  recollect?: boolean
+  cwdOf?: (session: unknown) => string | undefined
+  codexMounted?: boolean | 'mounted' | 'verified'
+  toggles?: InstructionSettings
+} = {}) {
   let provider: ((context: unknown) => string) | undefined
   const faults: string[] = []
   const services: Record<string, unknown> = {
@@ -41,13 +48,14 @@ function host(options: { recollect?: boolean; cwdOf?: (session: unknown) => stri
     ...options.recollect === true ? { recollect: {} } : {},
   }
   const ctx = { get: (name: string) => services[name] } as unknown as Context
+  const codexStatus = options.codexMounted === true ? 'mounted' : options.codexMounted === false || options.codexMounted === undefined ? undefined : options.codexMounted
   const forge = {
-    list: () => options.codexMounted === true ? [{ source: 'codex', outcomes: [{ componentId: 'codex:user:other:agents-md', status: 'mounted' }] }] : [],
+    list: () => codexStatus !== undefined ? [{ source: 'codex', outcomes: [{ componentId: 'codex:user:other:agents-md', status: codexStatus }] }] : [],
     fault: (_row: string, error: Error) => { faults.push(error.message) },
   } as unknown as HarnessForge
-  const instructions = new ContextInstructions(ctx, forge)
+  const instructions = new ContextInstructions(ctx, forge, options.toggles !== undefined ? () => options.toggles! : undefined)
   const dispose = instructions.install()
-  return { instructions, faults, dispose, prompt: (session: unknown = { id: 's' }) => provider?.({ agent: { session } }) ?? '<no section>' }
+  return { ctx, instructions, faults, dispose, prompt: (session: unknown = { id: 's' }) => provider?.({ agent: { session } }) ?? '<no section>' }
 }
 
 describe('context instructions', () => {
@@ -80,10 +88,58 @@ describe('context instructions', () => {
     expect(prompt({ id: 'b' })).toContain('ONLY-B')
   })
 
-  it('adds Codex\'s global instructions unless a Codex import already mounts them', () => {
+  it('adds Codex\'s global instructions unless a Codex import already mounts or verified them', () => {
     write('home/.codex/AGENTS.md', 'CODEX-GLOBAL')
     expect(host().prompt()).toContain('CODEX-GLOBAL')
-    expect(host({ codexMounted: true }).prompt()).toBe('')
+    expect(host({ codexMounted: 'mounted' }).prompt()).toBe('')
+    // Runtime observation upgrades mounted -> verified; dedup must still hold.
+    const verified = host({ codexMounted: 'verified' })
+    expect(verified.prompt()).toBe('')
+    expect(verified.instructions.status(undefined).codex).toEqual({
+      enabled: true,
+      mountedByImport: true,
+      file: { path: join(root, 'home/.codex/AGENTS.md'), bytes: 12 },
+      files: [],
+    })
+  })
+
+  it('controls CLAUDE.md and Codex AGENTS.md independently', () => {
+    write('home/.claude/CLAUDE.md', 'CLAUDE-USER')
+    write('home/.codex/AGENTS.md', 'CODEX-GLOBAL')
+
+    const codexOnly = host({ toggles: { claude: false, codex: true } })
+    expect(codexOnly.prompt()).not.toContain('CLAUDE-USER')
+    expect(codexOnly.prompt()).toContain('CODEX-GLOBAL')
+    expect(codexOnly.instructions.status(undefined).claude).toEqual({ enabled: false, files: [] })
+    expect(codexOnly.instructions.status(undefined).codex).toMatchObject({ enabled: true, mountedByImport: false, files: [{ path: join(root, 'home/.codex/AGENTS.md') }] })
+
+    const claudeOnly = host({ toggles: { claude: true, codex: false } })
+    expect(claudeOnly.prompt()).toContain('CLAUDE-USER')
+    expect(claudeOnly.prompt()).not.toContain('CODEX-GLOBAL')
+    expect(claudeOnly.instructions.status(undefined).claude?.enabled).toBe(true)
+    expect(claudeOnly.instructions.status(undefined).codex).toMatchObject({ enabled: false, mountedByImport: false, files: [] })
+
+    const neither = host({ toggles: { claude: false, codex: false } })
+    expect(neither.prompt()).toBe('')
+  })
+
+  it('suppresses mounted codex:user AGENTS.md when the Codex toggle is off', () => {
+    write('home/.codex/AGENTS.md', 'CODEX-GLOBAL')
+    let provider: ((context: { scope?: unknown }) => string) | undefined
+    const observed: string[] = []
+    let enabled = false
+    const ctx = {
+      get: (name: string) => name === 'systemPrompt'
+        ? { getSectionOrder: () => 10200, section: (section: { text: (context: { scope?: unknown }) => string }) => { provider = section.text; return () => { provider = undefined } } }
+        : undefined,
+    } as unknown as Context
+    const dispose = mountCodexInstructions(ctx, join(root, 'home/.codex'), 'AGENTS.md', (_ok, detail) => { observed.push(detail) }, () => enabled)
+    expect(provider?.({})).toBe('')
+    expect(observed).toEqual([])
+    enabled = true
+    expect(provider?.({})).toContain('CODEX-GLOBAL')
+    expect(observed).toEqual(['AGENTS.md is in the system prompt'])
+    dispose()
   })
 
   it('yields entirely while Recollect runs, and says so', () => {

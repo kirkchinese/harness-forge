@@ -247,6 +247,22 @@ export interface SessionsApi {
   open(id: string): Promise<OpenedSession>
 }
 
+/** Status of one instruction source (`CLAUDE.md` or Codex's `AGENTS.md`). */
+export interface InstructionSourceStatus {
+  /** Whether the user's switch for this source is on. */
+  readonly enabled: boolean
+  /** The files Harness Forge's context row adds for this source. */
+  readonly files: readonly { readonly path: string; readonly bytes: number }[]
+}
+
+/** Status of Codex's global `AGENTS.md`, including whether a migrated `codex:user` import owns it. */
+export interface CodexInstructionStatus extends InstructionSourceStatus {
+  /** True when the migrated `codex:user` plugin mounts `agents-md` (`mounted` or `verified`). */
+  readonly mountedByImport: boolean
+  /** The Codex global file (`~/.codex/AGENTS.override.md` or `AGENTS.md`) found on disk, if any. */
+  readonly file?: { readonly path: string; readonly bytes: number }
+}
+
 /** What the instruction files of a workspace are, for the workbench. */
 export interface ContextStatus {
   /** Whether Harness Forge adds instruction files: false while the row is off or yielding. */
@@ -257,6 +273,10 @@ export interface ContextStatus {
   readonly files: readonly { readonly path: string; readonly bytes: number }[]
   /** The files DSH injects itself (`CLAUDE.md`, `CLAUDE.local.md`); only their imports come from here. */
   readonly hostFiles?: readonly { readonly path: string; readonly bytes: number }[]
+  /** Claude Code instruction files (`CLAUDE.md`), separated from Codex's `AGENTS.md`. */
+  readonly claude?: InstructionSourceStatus
+  /** Codex global instructions (`~/.codex/AGENTS.md`), separated from `CLAUDE.md`. */
+  readonly codex?: CodexInstructionStatus
   /** Set when reading stopped at a limit: why, and where. */
   readonly stopped?: string
 }

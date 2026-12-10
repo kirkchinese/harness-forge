@@ -9,7 +9,7 @@ import { ConfirmInstall, DiscoverScreen } from '../src/client/discover.js'
 import { GapsScreen, TaskPanel } from '../src/client/gaps.js'
 import { MigratedScreen, TrustBanners } from '../src/client/migrated.js'
 import { BackButton, MoreMenu } from '../src/client/index.js'
-import { SessionRow, sessionRowState } from '../src/client/secondary.js'
+import { ContextCards, SessionRow, sessionRowState, type ContextStatus } from '../src/client/secondary.js'
 import { newlyMigrated, sessionStartNote, type Harness, type Item, type Key, type Part, type TFn } from '../src/client/shared.js'
 import english from '../src/client/locale/en.json' with { type: 'json' }
 import chinese from '../src/client/locale/zh.json' with { type: 'json' }
@@ -254,5 +254,52 @@ describe('the overview tells the page the home folder', () => {
       expect(overview.harnesses).toEqual([])
       expect(overview.home).toBe(process.platform === 'win32' ? 'C:\\Users\\Someone' : '/home/someone')
     } finally { vi.unstubAllEnvs() }
+  })
+})
+
+describe('separated CLAUDE.md and AGENTS.md instruction switches', () => {
+  it('renders separate toggles and shows imported Codex AGENTS.md without duplication in both languages', () => {
+    const status: ContextStatus = {
+      active: true,
+      files: [],
+      claude: { enabled: false, files: [] },
+      codex: {
+        enabled: true,
+        mountedByImport: true,
+        file: { path: `${HOME}/.codex/AGENTS.md`, bytes: 120 },
+        files: [],
+      },
+    }
+    const enMarkup = render(createElement(ContextCards, { t, status, onToggle: () => undefined }))
+    expect(enMarkup).toContain(english.contextClaudeSwitch)
+    expect(enMarkup).toContain(english.contextClaudeOff)
+    expect(enMarkup).toContain(english.contextCodexSwitch)
+    expect(enMarkup).toContain(english.contextCodexImported)
+    expect(enMarkup).toContain('~/.codex/AGENTS.md')
+    expect(enMarkup).not.toContain(HOME)
+
+    const zhMarkup = render(createElement(ContextCards, { t: tIn(chinese), status, onToggle: () => undefined }))
+    expect(zhMarkup).toContain(chinese.contextClaudeSwitch)
+    expect(zhMarkup).toContain(chinese.contextClaudeOff)
+    expect(zhMarkup).toContain(chinese.contextCodexSwitch)
+    expect(zhMarkup).toContain(chinese.contextCodexImported)
+    expect(zhMarkup).toContain('~/.codex/AGENTS.md')
+  })
+
+  it('explains when Codex AGENTS.md is switched off despite a migrated Codex import', () => {
+    const status: ContextStatus = {
+      active: true,
+      files: [{ path: `${HOME}/.claude/CLAUDE.md`, bytes: 42 }],
+      claude: { enabled: true, files: [{ path: `${HOME}/.claude/CLAUDE.md`, bytes: 42 }] },
+      codex: {
+        enabled: false,
+        mountedByImport: true,
+        file: { path: `${HOME}/.codex/AGENTS.md`, bytes: 120 },
+        files: [],
+      },
+    }
+    const zhMarkup = render(createElement(ContextCards, { t: tIn(chinese), status, onToggle: () => undefined }))
+    expect(zhMarkup).toContain('~/.claude/CLAUDE.md')
+    expect(zhMarkup).toContain(chinese.contextCodexOffImported)
   })
 })

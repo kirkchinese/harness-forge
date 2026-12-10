@@ -256,7 +256,7 @@
   "saving": "Saving…",
   "saved": "Saved.",
   "contextTitle": "Project instructions",
-  "contextLead": "CLAUDE.md and AGENTS.md files of the current project are added to new sessions.",
+  "contextLead": "Control Claude Code's CLAUDE.md and Codex's global AGENTS.md separately so they do not duplicate files loaded by DSH or a memory plugin.",
   "contextActive": "Added to new sessions:",
   "contextYielding": "{name} handles these files, so Harness Forge leaves them to it.",
   "contextNone": "No instruction files were found for the current project.",
@@ -324,5 +324,15 @@
   "configureSave": "Save and restart its parts",
   "configureSaved": "Saved {name}'s options; the parts that use them started again.",
   "configureStillUnset": "Saved {name}'s options. Still required: {keys}.",
-  "configureAfterInstall": "{name} asks for options before some of its parts can start."
+  "configureAfterInstall": "{name} asks for options before some of its parts can start.",
+  "contextClaudeSwitch": "Inject Claude Code instructions (CLAUDE.md)",
+  "contextClaudeHint": "Reads ~/.claude/CLAUDE.md, .claude/CLAUDE.md and @path imports that DSH does not load. Turn off if a memory plugin already injects CLAUDE.md.",
+  "contextClaudeOff": "Off: Harness Forge does not inject CLAUDE.md files.",
+  "contextClaudeNone": "No extra CLAUDE.md files were found for the current project.",
+  "contextCodexSwitch": "Inject Codex global instructions (~/.codex/AGENTS.md)",
+  "contextCodexHint": "Controls ~/.codex/AGENTS.override.md or ~/.codex/AGENTS.md. Turn off if you do not want it injected or another plugin already loads it.",
+  "contextCodexImported": "Injected once via your migrated Codex settings (not duplicated):",
+  "contextCodexOff": "Off: Harness Forge does not inject Codex's global AGENTS.md.",
+  "contextCodexOffImported": "Off: ~/.codex/AGENTS.md is not injected (suppressed for your migrated Codex settings as well).",
+  "contextCodexNone": "No ~/.codex/AGENTS.md or AGENTS.override.md was found."
 }

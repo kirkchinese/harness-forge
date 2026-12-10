@@ -87,7 +87,13 @@ function lastAnswer(agent: Agent): string {
 }
 
 /** Add Codex's global instructions to the main conversation's system prompt. Returns the disposer. */
-export function mountCodexInstructions(ctx: Context, codexRoot: string, file: string, observe: (ok: boolean, detail: string) => void): () => void {
+export function mountCodexInstructions(
+  ctx: Context,
+  codexRoot: string,
+  file: string,
+  observe: (ok: boolean, detail: string) => void,
+  enabled: () => boolean = () => true,
+): () => void {
   const prompt = dshService(ctx, 'systemPrompt') as {
     section(section: { name: string; order: number; text: (context: { scope?: unknown }) => string; interpolate?: boolean }): () => void
     getSectionOrder(name: string): number
@@ -100,6 +106,7 @@ export function mountCodexInstructions(ctx: Context, codexRoot: string, file: st
     order: prompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX') - 2,
     interpolate: false,
     text: ({ scope }) => {
+      if (!enabled()) return ''
       const depth = (scope as { session?: { header?: { delegationDepth?: number } } } | undefined)?.session?.header?.delegationDepth ?? 0
       if (depth > 0) return ''
       let text: string

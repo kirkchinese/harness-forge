@@ -248,51 +248,176 @@ interface Settings {
   readonly autoDiscover: boolean
 }
 
-interface ContextStatus {
+interface ContextFile {
+  readonly path: string
+  readonly bytes: number
+}
+
+interface InstructionSourceStatus {
+  readonly enabled: boolean
+  readonly files: readonly ContextFile[]
+}
+
+interface CodexInstructionStatus extends InstructionSourceStatus {
+  readonly mountedByImport: boolean
+  readonly file?: ContextFile
+}
+
+export interface ContextStatus {
   readonly active: boolean
   readonly yieldingTo?: string
-  readonly files: ReadonlyArray<{ readonly path: string; readonly bytes: number }>
+  readonly files: readonly ContextFile[]
   /** Files DSH loads itself, so Harness Forge does not add them again. */
-  readonly hostFiles?: ReadonlyArray<{ readonly path: string; readonly bytes: number }>
+  readonly hostFiles?: readonly ContextFile[]
+  readonly claude?: InstructionSourceStatus
+  readonly codex?: CodexInstructionStatus
   /** Set when reading stopped at a limit: why, and where. */
   readonly stopped?: string
 }
 
-function ContextSection({ t }: { t: TFn }): JSX.Element | null {
+/** Separated Claude (`CLAUDE.md`) and Codex (`AGENTS.md`) instruction cards with independent switches. */
+export function ContextCards({
+  t,
+  status,
+  busy = false,
+  onToggle,
+}: {
+  t: TFn
+  status: ContextStatus
+  busy?: boolean
+  onToggle: (next: { readonly claude: boolean; readonly codex: boolean }) => void
+}): JSX.Element {
   const shown = usePath()
+  const hostFiles = status.hostFiles ?? []
+  if (status.yieldingTo !== undefined) return <div className="hf-card">{fill(t('contextYielding'), { name: status.yieldingTo })}</div>
+  if (!status.active) return <div className="hf-card">{t('contextOff')}</div>
+  if (status.claude === undefined || status.codex === undefined) {
+    return (
+      <>
+        {status.files.length === 0 ? (hostFiles.length === 0 ? <div className="hf-card">{t('contextNone')}</div> : null) : (
+          <div className="hf-card">
+            <div style={{ marginBottom: 6 }}>{t('contextActive')}</div>
+            {status.files.map(file => <div key={file.path} className="hf-code">{shown(file.path)}</div>)}
+          </div>
+        )}
+        {hostFiles.length > 0 ? (
+          <div className="hf-card" style={{ marginTop: status.files.length === 0 ? 0 : 8 }}>
+            <div style={{ marginBottom: 6 }}>{t('contextHost')}</div>
+            {hostFiles.map(file => <div key={file.path} className="hf-code">{shown(file.path)}</div>)}
+          </div>
+        ) : null}
+      </>
+    )
+  }
+  const { claude, codex } = status
+  return (
+    <>
+      <div className="hf-card">
+        <label className="hf-form" style={{ fontSize: 13, fontWeight: 500 }}>
+          <button
+            className="hf-switch"
+            role="switch"
+            disabled={busy}
+            aria-checked={claude.enabled}
+            aria-label={t('contextClaudeSwitch')}
+            onClick={() => { onToggle({ claude: !claude.enabled, codex: codex.enabled }) }}
+          />
+          {t('contextClaudeSwitch')}
+        </label>
+        <div className="hf-reason" style={{ marginTop: 6 }}>{t('contextClaudeHint')}</div>
+        <div style={{ marginTop: 8 }}>
+          {!claude.enabled
+            ? <div className="hf-reason">{t('contextClaudeOff')}</div>
+            : claude.files.length > 0
+              ? (
+                <>
+                  <div style={{ marginBottom: 6 }}>{t('contextActive')}</div>
+                  {claude.files.map(file => <div key={file.path} className="hf-code">{shown(file.path)}</div>)}
+                </>
+              )
+              : hostFiles.length === 0 ? <div className="hf-reason">{t('contextClaudeNone')}</div> : null}
+          {claude.enabled && hostFiles.length > 0 ? (
+            <div style={{ marginTop: claude.files.length === 0 ? 0 : 8 }}>
+              <div style={{ marginBottom: 6 }}>{t('contextHost')}</div>
+              {hostFiles.map(file => <div key={file.path} className="hf-code">{shown(file.path)}</div>)}
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="hf-card" style={{ marginTop: 8 }}>
+        <label className="hf-form" style={{ fontSize: 13, fontWeight: 500 }}>
+          <button
+            className="hf-switch"
+            role="switch"
+            disabled={busy}
+            aria-checked={codex.enabled}
+            aria-label={t('contextCodexSwitch')}
+            onClick={() => { onToggle({ claude: claude.enabled, codex: !codex.enabled }) }}
+          />
+          {t('contextCodexSwitch')}
+        </label>
+        <div className="hf-reason" style={{ marginTop: 6 }}>{t('contextCodexHint')}</div>
+        <div style={{ marginTop: 8 }}>
+          {!codex.enabled
+            ? <div className="hf-reason">{t(codex.mountedByImport ? 'contextCodexOffImported' : 'contextCodexOff')}</div>
+            : codex.mountedByImport
+              ? (
+                <>
+                  <div style={{ marginBottom: codex.file !== undefined ? 6 : 0 }}>{t('contextCodexImported')}</div>
+                  {codex.file !== undefined ? <div className="hf-code">{shown(codex.file.path)}</div> : null}
+                </>
+              )
+              : codex.files.length > 0
+                ? (
+                  <>
+                    <div style={{ marginBottom: 6 }}>{t('contextActive')}</div>
+                    {codex.files.map(file => <div key={file.path} className="hf-code">{shown(file.path)}</div>)}
+                  </>
+                )
+                : <div className="hf-reason">{t('contextCodexNone')}</div>}
+        </div>
+      </div>
+    </>
+  )
+}
+
+function ContextSection({ t }: { t: TFn }): JSX.Element | null {
   const [status, setStatus] = useState<ContextStatus | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
-  useEffect(() => {
-    let live = true
-    call<ContextStatus>('contextStatus')
-      .then((value) => { if (live) setStatus(value) })
-      .catch((cause: unknown) => { if (live) setError(messageOf(cause)) })
-    return () => { live = false }
+
+  const load = useCallback(async (): Promise<void> => {
+    try {
+      setStatus(await call<ContextStatus>('contextStatus'))
+    } catch (cause: unknown) {
+      setError(messageOf(cause))
+    }
   }, [])
+
+  useEffect(() => { void load() }, [load])
+
+  const toggle = async (instructions: { readonly claude: boolean; readonly codex: boolean }): Promise<void> => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      await call('saveSettings', { instructions })
+      await load()
+    } catch (cause: unknown) {
+      setError(messageOf(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   if (status === undefined && error === undefined) return null
-  const hostFiles = status?.hostFiles ?? []
   return (
     <section className="hf-section">
       <h2 className="hf-section-title">{t('contextTitle')}</h2>
       <p className="hf-lead" style={{ margin: '2px 0 10px' }}>{t('contextLead')}</p>
       {error !== undefined ? <Notice kind="error">{error}</Notice> : null}
       {status?.stopped !== undefined ? <Notice kind="error">{status.stopped}</Notice> : null}
-      {status === undefined ? null
-        : status.yieldingTo !== undefined ? <div className="hf-card">{fill(t('contextYielding'), { name: status.yieldingTo })}</div>
-          : !status.active ? <div className="hf-card">{t('contextOff')}</div>
-            : status.files.length === 0 ? (hostFiles.length === 0 ? <div className="hf-card">{t('contextNone')}</div> : null)
-              : (
-                <div className="hf-card">
-                  <div style={{ marginBottom: 6 }}>{t('contextActive')}</div>
-                  {status.files.map(file => <div key={file.path} className="hf-code">{shown(file.path)}</div>)}
-                </div>
-              )}
-      {hostFiles.length > 0 ? (
-        <div className="hf-card" style={{ marginTop: status?.files.length === 0 ? 0 : 8 }}>
-          <div style={{ marginBottom: 6 }}>{t('contextHost')}</div>
-          {hostFiles.map(file => <div key={file.path} className="hf-code">{shown(file.path)}</div>)}
-        </div>
-      ) : null}
+      {status === undefined ? null : <ContextCards t={t} status={status} busy={busy} onToggle={(next) => { void toggle(next) }} />}
     </section>
   )
 }

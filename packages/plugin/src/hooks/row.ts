@@ -16,6 +16,7 @@ import { FORGE_SERVICE, type HarnessForge } from '../forge/service.js'
 import { HookBroker } from './broker.js'
 import { hookSource, parseHookTable, readHookTable } from './config.js'
 import { mounted, Parts, rowEffect } from '../forge/row.js'
+import { instructionSettings, readSettings } from '../workbench/settings.js'
 
 export const name = 'harness-forge-hooks'
 export const inject = [FORGE_SERVICE]
@@ -102,7 +103,13 @@ export function startHooks(ctx: Context, forge: HarnessForge): Disposer {
   parts.add('codex-instructions mounter', () => forge.registerMounter('codex-instructions', {
     mount: async ({ component, plugin }) => {
       if (component.path === undefined) throw new HarnessError('component-failed', `instructions without a file: ${component.id}`)
-      const dispose = mountCodexInstructions(ctx, plugin.root, component.path, (ok, detail) => { forge.observe(component.id, 'instructions', ok, detail) })
+      const dispose = mountCodexInstructions(
+        ctx,
+        plugin.root,
+        component.path,
+        (ok, detail) => { forge.observe(component.id, 'instructions', ok, detail) },
+        () => instructionSettings(readSettings(forge.statePath)).codex,
+      )
       return { outcome: mounted(component, 'L1a', `${component.path} in the system prompt`), disposer: async () => { dispose() } }
     },
   }))

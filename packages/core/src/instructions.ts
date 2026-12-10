@@ -97,8 +97,10 @@ export interface InstructionOptions {
   readonly codexHome?: string
   /** Names of the files the host already injects verbatim, in its project root's directories down to `cwd`. */
   readonly hostLoads?: readonly string[]
-  /** Skip the Codex global file (another part of Harness Forge mounts it). */
+  /** Skip the Codex global file (disabled, or another part of Harness Forge mounts it). */
   readonly skipCodex?: boolean
+  /** Skip Claude Code's instruction files (`CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` and their imports). */
+  readonly skipClaude?: boolean
 }
 
 export interface InstructionSet {
@@ -290,15 +292,17 @@ export function loadInstructions(options: InstructionOptions): InstructionSet {
     const codex = [join(options.codexHome, 'AGENTS.override.md'), join(options.codexHome, 'AGENTS.md')].find(isFileAt)
     if (codex !== undefined) sources.push({ path: codex, kind: 'codex', hostLoaded: false, imports: false, trusted: true })
   }
-  sources.push({ path: join(home, '.claude', 'CLAUDE.md'), kind: 'user', hostLoaded: false, imports: true, trusted: true })
-  for (const directory of directories) {
-    const hosted = within(hostRoot, directory)
-    // A file found above the workspace (no repository, up to the home directory) must stay inside its own directory.
-    const real = realPath(directory)
-    const inside = within(workspace, real) ? workspace : real
-    for (const [parts, kind] of [[['CLAUDE.md'], 'project'], [['.claude', 'CLAUDE.md'], 'project'], [['CLAUDE.local.md'], 'local']] as const) {
-      const name = parts.at(-1)!
-      sources.push({ path: join(directory, ...parts), kind, hostLoaded: parts.length === 1 && hosted && hostNames.has(name), imports: true, trusted: false, within: inside })
+  if (options.skipClaude !== true) {
+    sources.push({ path: join(home, '.claude', 'CLAUDE.md'), kind: 'user', hostLoaded: false, imports: true, trusted: true })
+    for (const directory of directories) {
+      const hosted = within(hostRoot, directory)
+      // A file found above the workspace (no repository, up to the home directory) must stay inside its own directory.
+      const real = realPath(directory)
+      const inside = within(workspace, real) ? workspace : real
+      for (const [parts, kind] of [[['CLAUDE.md'], 'project'], [['.claude', 'CLAUDE.md'], 'project'], [['CLAUDE.local.md'], 'local']] as const) {
+        const name = parts.at(-1)!
+        sources.push({ path: join(directory, ...parts), kind, hostLoaded: parts.length === 1 && hosted && hostNames.has(name), imports: true, trusted: false, within: inside })
+      }
     }
   }
 
