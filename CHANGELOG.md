@@ -2,6 +2,18 @@
 
 All notable changes to Harness Forge are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.6.3 - 2026-12-10
+
+Separate toggles for `CLAUDE.md` and Codex's global `AGENTS.md`, and a fix that stops `~/.codex/AGENTS.md` from being injected twice once observed at run time.
+
+### Added
+
+- **Separate switches for `CLAUDE.md` and `~/.codex/AGENTS.md`.** **Settings → Project instructions** now separates Claude Code's instruction files (`~/.claude/CLAUDE.md`, `.claude/CLAUDE.md`, `@path` imports) from Codex's global instructions (`~/.codex/AGENTS.override.md` / `AGENTS.md`), each with its own toggle saved in `settings.json`. Turning off `CLAUDE.md` leaves it to DSH or a memory plugin without affecting `AGENTS.md`; turning off `AGENTS.md` suppresses it for both the context row and a migrated `codex:user` import, and the page states when a migrated Codex import already owns the file without duplicating it.
+
+### Fixed
+
+- **Codex's global `AGENTS.md` injected twice after the first session.** The context row skipped `~/.codex/AGENTS.md` only while the migrated `codex:user:other:agents-md` component had status `mounted`. Once the first prompt assembly observed it and upgraded its status to `verified`, the deduplication check stopped matching and both the context row and `codex:user` added `~/.codex/AGENTS.md` to every later system prompt. Both `mounted` and `verified` now count as active.
+
 ## 0.6.2 - 2026-12-03
 
 **Get plugins** fetches from git on Windows in DSH's desktop app.
