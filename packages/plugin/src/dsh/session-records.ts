@@ -2,18 +2,32 @@
  * Harness Forge's records in a DSH session log, in one place.
  *
  * DSH stores a plugin's own facts in the session log as plugin records
- * (`appendPluginRecord`, `@deepseek-ai/dsh-session`; typed by augmenting its
+ * (`appendPluginRecord`, from `@deepseek-ai/dsh-session` up to DSH 0.2.3-alpha.2
+ * and from `@deepseek-ai/dsh-session-store` after it; typed by augmenting
  * `PluginRecordMap`), and hook runs as `hook/invoked` / `hook/result` events
  * (`@deepseek-ai/dsh-hook-protocol`, the same records DSH's own hook bridges
  * write, so DSH's session views show imported hooks like its own). Both are
  * pre-1.0 DSH API: every record Harness Forge writes is declared and written
  * here, the only module that names these functions.
- * Checked against DSH 0.2.2-rc.3 and 0.2.2-rc.5.
+ * Checked against DSH 0.2.2-rc.3, 0.2.2-rc.5 and 0.3.0-alpha.1.
  * @module @kirkchinese/harness-forge
  */
 import type { appendHookInvoked, appendHookResult } from '@deepseek-ai/dsh-hook-protocol'
-import { appendPluginRecord, type Session } from '@deepseek-ai/dsh-session'
+import * as dshSession from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
 import type { ComponentOutcome } from '@kirkchinese/harness-forge-core'
+
+type AppendPluginRecord = typeof dshSession.appendPluginRecord
+
+/**
+ * A named import of the writer would fail to link on the release that does not export it, taking every row of the
+ * plugin with it; so it is read from the namespace, and only a DSH without it in `@deepseek-ai/dsh-session` loads
+ * the store package, which only such a DSH has. The store is not a declared peer: plugins resolve DSH's packages to
+ * the host's own copies, and the declaration would only make pnpm install an alpha into this workspace.
+ */
+const SESSION_STORE: string = '@deepseek-ai/dsh-session-store'
+const appendPluginRecord: AppendPluginRecord = (dshSession as { appendPluginRecord?: AppendPluginRecord }).appendPluginRecord
+  ?? ((await import(SESSION_STORE)) as { appendPluginRecord: AppendPluginRecord }).appendPluginRecord
 
 /** What one hook handler answered. */
 export interface HookOutputRecord {

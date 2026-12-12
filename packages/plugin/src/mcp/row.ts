@@ -7,7 +7,7 @@
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { HarnessError } from '@kirkchinese/harness-forge-core'
-import { dshService, onDsh } from '../dsh/host.js'
+import { dshToolDefinitions, onDsh } from '../dsh/host.js'
 import type { Disposer, McpApi, McpToolVerdict, Mounter, MountScope } from '../forge/contract.js'
 import { FORGE_SERVICE, type HarnessForge } from '../forge/service.js'
 import { MCP_AUTH_DIRECTORY, McpAuthStore } from './auth.js'
@@ -74,10 +74,10 @@ interface ToolCall {
  * prefix (the server's own name unless `dsh-mcp-client` had to shorten it); undefined without a registry to read.
  */
 function registeredTools(ctx: Context, serverName: string): readonly string[] | undefined {
-  const tools = dshService(ctx, 'tools') as { definitions?(): ReadonlyArray<{ readonly name: string }> } | undefined
-  if (typeof tools?.definitions !== 'function') return undefined
+  const definitions = dshToolDefinitions(ctx)
+  if (definitions === undefined) return undefined
   const prefix = `mcp__${serverName}__`
-  return tools.definitions().flatMap(definition => definition.name.startsWith(prefix) ? [definition.name.slice(prefix.length)] : [])
+  return definitions.flatMap(definition => definition.name.startsWith(prefix) ? [definition.name.slice(prefix.length)] : [])
 }
 
 /** Start the MCP row on the shared service. Returns its teardown. */

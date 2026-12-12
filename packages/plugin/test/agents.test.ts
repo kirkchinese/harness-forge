@@ -78,6 +78,30 @@ describe('agent tool filter', () => {
     expect(restricted).toEqual([['glob'], ['agent']])
   })
 
+  it('lists the tools to hide with getAll() on DSH 0.3, and waits for a root registry', () => {
+    const listeners = new Map<string, (...args: never[]) => unknown>()
+    let entries: { name: string }[] | undefined
+    const restricted: string[][] = []
+    const ctx = {
+      effect: (setup: () => unknown) => { setup() },
+      on: (name: string, listener: (...args: never[]) => unknown) => { listeners.set(name, listener); return () => {} },
+      tools: {
+        guard: () => () => {},
+        getAll: () => {
+          if (entries === undefined) throw new Error('TOOL_REGISTRY_UNAVAILABLE')
+          return entries
+        },
+        restrict: (filter: { deny: string[] }) => { restricted.push(filter.deny); return () => {} },
+      },
+    } as unknown as Context
+    applyToolFilter(ctx, { allow: ['read'] })
+    expect(restricted).toEqual([])
+    // Selecting the root registry raises tools/change.
+    entries = [{ name: 'read' }, { name: 'bash' }]
+    ;(listeners.get('tools/change') as () => void)()
+    expect(restricted).toEqual([['bash']])
+  })
+
   it('judges MCP entries as Claude Code does and a catalog call as the MCP tool it runs', () => {
     const config = { allow: ['read', 'mcp__github', 'capability_search', 'capability_describe', 'capability_call'], deny: ['mcp__github__delete_repo'] }
     expect(exclusion(config, 'read', {})).toBeUndefined()

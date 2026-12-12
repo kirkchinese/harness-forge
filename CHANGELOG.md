@@ -2,6 +2,12 @@
 
 All notable changes to Harness Forge are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+
+- **Loads on DSH 0.3.0-alpha.1.** On DSH's alpha line every Harness Forge row failed to load (`does not provide an export named 'appendPluginRecord'`), so nothing it imports or adds was there. DSH moved the session-record writer to `@deepseek-ai/dsh-session-store` and replaced `cordis-plugin-include`'s `entryListSchema` with `parseEntryYaml`; Harness Forge now reads both from whichever package the running DSH has, so one build loads on 0.2.2-rc.3 through 0.3.0-alpha.1. On 0.3 the tool service also lists tools with `getAll()` instead of `schemas()` / `definitions()`: an imported agent's tool restrictions, the Workbench's tool count and the MCP row's tool names use whichever the running DSH has, and `isolation: worktree` uses the tool definition DSH hands each call.
+
 ## 0.6.3 - 2026-12-10
 
 Separate toggles for `CLAUDE.md` and Codex's global `AGENTS.md`, and a fix that stops `~/.codex/AGENTS.md` from being injected twice once observed at run time.

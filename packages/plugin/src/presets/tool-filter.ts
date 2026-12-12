@@ -18,7 +18,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-tools'
 import { CATALOG_CALL_TOOL, CATALOG_TOOLS, catalogToolName } from '../mcp/catalog.js'
-import { onDsh } from '../dsh/host.js'
+import { listToolDefinitions, onDsh } from '../dsh/host.js'
 
 /** Tool names to allow and/or deny. */
 export interface Config {
@@ -94,7 +94,7 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
   const hidePass = (): void => {
-    for (const tool of ctx.tools.schemas().map(schema => schema.name)) {
+    for (const tool of (listToolDefinitions(ctx.tools) ?? []).map(definition => definition.name)) {
       if (restricted.has(tool)) continue
       if (!excluded(tool)) continue
       try {

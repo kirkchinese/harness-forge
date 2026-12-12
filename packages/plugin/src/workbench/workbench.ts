@@ -15,7 +15,7 @@ import { followedItemOf, itemOf, migratable, overviewOf, qualifyDuplicateNames, 
 import { adapterCoverage, enabledAdapters, type PluginManagerLike } from './adapter-coverage.js'
 import { instructionSettings, readSettings, writeSettings, type HarnessSettings, type InstructionSettings } from './settings.js'
 import { messageOf } from '../shared/util.js'
-import { dshService, type DshService } from '../dsh/host.js'
+import { dshService, dshToolDefinitions, type DshService } from '../dsh/host.js'
 import type { HarnessForge } from '../forge/service.js'
 import type { InstalledPluginRecord } from '../forge/state.js'
 import { ownSettingsOf, type OwnSettings } from '../forge/hook-dependency.js'
@@ -254,11 +254,11 @@ export class Workbench {
       plugins.push({ pluginId: plugin.id, name: plugin.displayName ?? plugin.name, source: plugin.source, items, compat, residentTokens: measured })
     }
     const budgetTokens = settings.contextBudgetTokens
-    const tools = dshService(this.installs.ctx, 'tools') as { schemas(): unknown[] } | undefined
     let toolCount = 0
     let toolTokens = 0
     try {
-      const schemas = tools?.schemas() ?? []
+      const schemas = (dshToolDefinitions(this.installs.ctx) ?? [])
+        .map(definition => ({ name: definition.name, description: definition.description, parameters: definition.parameters }))
       toolCount = schemas.length
       toolTokens = schemas.reduce<number>((sum, schema) => sum + estimate(JSON.stringify(schema)), 0)
     } catch {

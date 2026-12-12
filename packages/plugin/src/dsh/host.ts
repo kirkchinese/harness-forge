@@ -7,7 +7,7 @@
  * Harness Forge does not import those packages' types (most are not its
  * dependencies). So the names are listed here with the package that declares
  * them, the only place that reaches them untyped: an upgrade of DSH is checked
- * against this list. Checked against DSH 0.2.2-rc.3 and 0.2.2-rc.5.
+ * against this list. Checked against DSH 0.2.2-rc.3, 0.2.2-rc.5 and 0.3.0-alpha.1.
  *
  * What is not DSH's surface at all lives beside this module: the command
  * interception (`commands.ts`).
@@ -57,6 +57,7 @@ export const DSH_EVENTS = {
   'agent/request': '@deepseek-ai/dsh-agent',
   'agent/turn-stopping': '@deepseek-ai/dsh-agent',
   'approval/request': '@deepseek-ai/dsh-user-approval',
+  /** Declared by `@deepseek-ai/dsh-session-store` from DSH 0.2.3-alpha.3. */
   'session/event': '@deepseek-ai/dsh-session',
   'subagent/end': '@deepseek-ai/dsh-subagent',
   'subagent/start': '@deepseek-ai/dsh-subagent',
@@ -240,4 +241,42 @@ export function planModeActive(ctx: object, agent: unknown): boolean {
   } catch {
     return false
   }
+}
+
+/** One tool as DSH's tool service lists it. */
+export interface DshToolDefinition {
+  readonly name: string
+  readonly description?: string
+  readonly parameters?: unknown
+}
+
+interface ToolListing {
+  definitions?(scope?: unknown): readonly DshToolDefinition[]
+  schemas?(scope?: unknown): readonly DshToolDefinition[]
+  getAll?(scope?: unknown): readonly DshToolDefinition[]
+}
+
+/**
+ * The tools a scope can call, as one tool service lists them, or undefined when it cannot list them. DSH 0.2.2
+ * lists them with `definitions()` / `schemas()`; from 0.2.3-alpha.2 the service only reads its root registry, with
+ * `getAll()`, which throws while no root is selected (an empty list here: selecting one raises `tools/change`).
+ */
+export function listToolDefinitions(service: unknown, scope?: unknown): readonly DshToolDefinition[] | undefined {
+  const tools = service as ToolListing | undefined
+  const list = typeof tools?.definitions === 'function'
+    ? tools.definitions.bind(tools)
+    : typeof tools?.schemas === 'function'
+      ? tools.schemas.bind(tools)
+      : typeof tools?.getAll === 'function' ? tools.getAll.bind(tools) : undefined
+  if (list === undefined) return undefined
+  try {
+    return list(scope)
+  } catch {
+    return []
+  }
+}
+
+/** {@link listToolDefinitions} of the profile's tool service, read with `ctx.get('tools')`. */
+export function dshToolDefinitions(ctx: object | undefined, scope?: unknown): readonly DshToolDefinition[] | undefined {
+  return listToolDefinitions(dshService(ctx, 'tools'), scope)
 }

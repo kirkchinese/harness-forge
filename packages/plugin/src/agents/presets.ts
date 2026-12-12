@@ -11,7 +11,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { PresetDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
-import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import * as include from '@deepseek-ai/cordis-plugin-include'
 import * as subagentTool from '@deepseek-ai/dsh-tool-subagent'
 import { load } from 'js-yaml'
 import { kebabCase, toolList, type AgentComponent } from '@kirkchinese/harness-forge-core'
@@ -209,11 +209,26 @@ export async function mountAgentPreset(ctx: Context, component: AgentComponent, 
 /** The default preset's rows, the base every generated preset starts from. */
 export async function baseRows(registry: AgentPresetRegistry): Promise<PresetRow[]> {
   const document = await registry.readDocument(registry.defaultId)
-  const rows = load(document.content, { schema: entryListSchema as never }) as PresetRow[] | undefined
+  const rows = parseEntryRows(document.content) as PresetRow[] | undefined
   if (!Array.isArray(rows) || !rows.some(row => row.name === PERSONA)) {
     throw new Error(`default preset "${registry.defaultId}" has no persona row to replace`)
   }
   return rows
+}
+
+interface IncludeDialect {
+  readonly parseEntryYaml?: (content: string) => unknown
+  readonly entryListSchema?: unknown
+}
+
+/**
+ * Read a preset document in the YAML dialect of the running loader, so a `!!js` value stays what the registry
+ * expects: `parseEntryYaml` from `cordis-plugin-include` 1.2 (DSH 0.3), js-yaml with its `entryListSchema` before.
+ * Both names are read from the namespace: a named import of the one a release lacks fails to link.
+ */
+export function parseEntryRows(content: string, dialect: IncludeDialect = include as IncludeDialect): unknown {
+  if (typeof dialect.parseEntryYaml === 'function') return dialect.parseEntryYaml(content)
+  return load(content, { schema: dialect.entryListSchema as never })
 }
 
 /**

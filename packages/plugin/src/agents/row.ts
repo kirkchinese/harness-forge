@@ -32,11 +32,18 @@ interface AgentLike {
 }
 
 /** One tool dispatch, as the `tools/execute` waterfall passes it. */
+interface RunnableTool {
+  execute(args: unknown, exec: unknown): Promise<unknown>
+  readonly output: { render(args: unknown, value: unknown): unknown }
+}
+
 interface ToolExecLike {
   readonly name: string
   readonly arguments: unknown
   readonly agent?: unknown
   readonly signal: AbortSignal
+  /** The definition this call runs (DSH 0.2.3-alpha.2+). */
+  readonly definition?: RunnableTool
 }
 
 /** Start the agents row on the shared service. Returns its teardown. */
@@ -72,8 +79,9 @@ export function startAgents(ctx: Context, forge: HarnessForge): Disposer {
     const base = typeof args?.cwd === 'string' && args.cwd.length > 0 ? args.cwd : await forge.directory(exec.agent, exec.signal)
     const worktree = await profiles.worktree(base)
     if (worktree === undefined) return next()
-    const tools = dshService(ctx, 'tools') as { get(name: string, scope?: unknown): { execute(args: unknown, exec: unknown): Promise<unknown>; output: { render(args: unknown, value: unknown): unknown } } | undefined } | undefined
-    const definition = tools?.get(exec.name, exec.agent)
+    // DSH 0.2.3-alpha.2+ hands every execution its definition; `tools.get` there reads only the root registry.
+    const tools = dshService(ctx, 'tools') as { get(name: string, scope?: unknown): RunnableTool | undefined } | undefined
+    const definition = exec.definition ?? tools?.get(exec.name, exec.agent)
     if (definition === undefined) return next()
     const isolated = { ...(exec.arguments as Record<string, unknown>), cwd: worktree }
     try {
