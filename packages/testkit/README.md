@@ -13,7 +13,7 @@ pnpm e2e            # all checks
 pnpm e2e hook       # only checks whose name contains "hook"
 ```
 
-It uses the `dsh` on `PATH` (CI runs DSH `0.3.0-alpha.1`, `0.2.2-rc.5` and the floor `0.2.2-rc.3`), needs network for `pnpm`
+It uses the `dsh` on `PATH` (CI runs DSH `0.3.0-rc.1`, `0.3.0-alpha.1`, `0.2.2-rc.5` and the floor `0.2.2-rc.3`), needs network for `pnpm`
 to install the plugin's dependencies, takes about a minute, prints a pass/fail table and exits non-zero on a failure.
 `pnpm --filter @kirkchinese/harness-forge-testkit test` runs the unit tests of the pure helpers.
 

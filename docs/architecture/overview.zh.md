@@ -106,7 +106,7 @@ DSH 还在 1.0 之前，插件接口在版本之间会变。Harness Forge 从 DS
 1. **命令拦截**（`commands.ts`）。DSH 的 `commands` 服务在 `execute` 周围没有钩子，但 Harness Forge 需要：导入的插件还在挂载时，输入的命令要等待；Claude Code mod 的 `command.run` hook 要能看到、回答或替换输入的命令。所以 `execute` 只包装一次，每个使用者往同一条有序链上加拦截器。DSH 提供钩子后只需改这个模块。
 2. **退出检测**（`host.ts` 里的 `hostShuttingDown`）。DSH 没有公开的“正在退出”信号，但 Harness Forge 要区分 DSH 退出（结束每个进行中的会话并运行 `SessionEnd` hook）和自身重载（升级或改配置，会话继续）。它读取自身之上各 fiber 的 Cordis 4 状态（`DISPOSED`、`UNLOADING`），这两个数值由类型检查对照 Cordis 的枚举。
 
-包声明 `engines.dsh: ">=0.2.2-rc.3"`；DSH 的包是可选 peer 依赖，使用宿主自己的那一份。某个 DSH 版本移动或删除了名字时，插件从模块命名空间读取，按运行中的版本选用对应形式，因为对缺失导出的具名导入会让所有行都加载失败（`session-records.ts`、`agents/presets.ts` 的 `parseEntryRows`、`host.ts` 的 `listToolDefinitions`）。CI 的 e2e 任务在 alpha 线（0.3.0-alpha.1）、最新正式版（0.2.2-rc.5）和支持的最旧版本（0.2.2-rc.3）上各跑一遍。
+包声明 `engines.dsh: ">=0.2.2-rc.3"`；DSH 的包是可选 peer 依赖，使用宿主自己的那一份。某个 DSH 版本移动或删除了名字时，插件从模块命名空间读取，按运行中的版本选用对应形式，因为对缺失导出的具名导入会让所有行都加载失败（`session-records.ts`、`agents/presets.ts` 的 `parseEntryRows`、`host.ts` 的 `listToolDefinitions`）。CI 的 e2e 任务在 next 线和 alpha 线（0.3.0-rc.1、0.3.0-alpha.1）、最新正式版（0.2.2-rc.5）和支持的最旧版本（0.2.2-rc.3）上各跑一遍。
 
 ## 可选集成
 
