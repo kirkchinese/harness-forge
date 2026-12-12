@@ -37,6 +37,9 @@ export function renderTable(outcomes: readonly Outcome[]): string {
   return [...lines, '', failed === 0 ? `${outcomes.length} checks passed` : `${failed} of ${outcomes.length} checks FAILED`].join('\n')
 }
 
+/** Row directives of the Web bundle (no `insert`) that the agent plane needs as they are. */
+const AGENT_PLANE_DIRECTIVES = new Set(['agent-preset-registry'])
+
 /**
  * The Web bundle's patch without what only serves the browser: its rows that bind the web server, the UI
  * connection or the signed-in account, and the client UI rows. What is left composes the agent plane (agent
@@ -52,6 +55,12 @@ export function agentPlanePatch(webPatch: string, webOnlyRows: ReadonlySet<strin
       kept.push(item)
       continue
     }
+    // On DSH 0.3 the base bundle carries the preset registry disabled and the Web bundle enables it with its
+    // default preset; a headless run without that default refuses to start.
+    if (AGENT_PLANE_DIRECTIVES.has(String(item.get('id'))) && item.get('insert') === undefined) {
+      kept.push(item)
+      continue
+    }
     const insert = item.get('insert')
     if (!isSeq(insert)) continue
     const rows = insert.items.filter(row => isMap(row) && !webOnlyRows.has(String(row.get('id'))) && !String(row.get('name')).startsWith('@deepseek-ai/dsh-client-'))
@@ -63,6 +72,36 @@ export function agentPlanePatch(webPatch: string, webOnlyRows: ReadonlySet<strin
   const out = new Document([])
   ;(out.contents as YAMLSeq).items = kept
   return out.toString({ lineWidth: 0 })
+}
+
+/**
+ * One entry of a listing as the model received it, by its `name`. DSH 0.3 shows the model the head and tail of a
+ * long tool result with the middle elided, so the listing as a whole is no longer JSON; the entry still is, when
+ * it falls outside the elided part. Undefined when it is not there.
+ */
+export function listedEntry(listing: string, name: string): Record<string, unknown> | undefined {
+  const start = listing.indexOf(`{"name":${JSON.stringify(name)}`)
+  if (start < 0) return undefined
+  let depth = 0
+  let inString = false
+  for (let index = start; index < listing.length; index++) {
+    const char = listing[index]
+    if (inString) {
+      if (char === '\\') index++
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') inString = true
+    else if (char === '{') depth++
+    else if (char === '}' && --depth === 0) {
+      try {
+        return JSON.parse(listing.slice(start, index + 1)) as Record<string, unknown>
+      } catch {
+        return undefined
+      }
+    }
+  }
+  return undefined
 }
 
 /** The results of every call to `tool`, in order, with whether DSH reported the call as failed. */

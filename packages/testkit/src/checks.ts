@@ -8,7 +8,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { FIXTURES, profileDir, runSession, type Sandbox, type Session } from './dsh.ts'
-import { toolResults } from './helpers.ts'
+import { listedEntry, toolResults } from './helpers.ts'
 import { isAuxiliary, requestText, systemText, toolNames, type MessagesRequest, type Policy, type Reply } from './mock-llm.ts'
 
 export interface Check {
@@ -452,8 +452,8 @@ export const checks: readonly Check[] = [
       assert(done.changed === true && done.application === 'applied', `the first install_bundle did not install and apply the bundle live: ${results[0]!.text.slice(0, 400)}`)
       // The listing as the model received it: the JSON event clips long results.
       const listing = lastMessageText(session.requests.filter(item => !isAuxiliary(item)).at(-1)!)
-      const listed = (JSON.parse(listing.slice(listing.indexOf('{'))) as { entries: Array<{ name: string; enabled?: boolean }> }).entries.find(entry => entry.name === NOOP_BUNDLE)
-      assert(listed?.enabled === true, `list_bundles does not show the bundle enabled: ${listing.slice(0, 400)}`)
+      const listed = listedEntry(listing, NOOP_BUNDLE)
+      assert(listed?.['enabled'] === true, `list_bundles does not show the bundle enabled: ${listing.slice(0, 400)}`)
       const manifest = JSON.parse(readFileSync(join(profileDir(sandbox), 'package.json'), 'utf8')) as { dependencies?: Record<string, string> }
       assert(manifest.dependencies?.[NOOP_BUNDLE] !== undefined, 'the profile does not depend on the installed bundle')
       const platformBound = platformPackagesOf(profileDir(sandbox), '@kirkchinese/harness-forge')
