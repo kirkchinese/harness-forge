@@ -7,7 +7,7 @@
 import type { SourceFingerprint } from './contracts.js'
 
 /** A supported foreign harness ecosystem. */
-export type SourceId = 'claude-code' | 'codex' | 'opencode' | (string & {})
+export type SourceId = 'claude-code' | 'codex' | 'opencode' | 'gemini-cli' | (string & {})
 
 /** The manifest convention a plugin was read through. */
 export type ManifestKind =
@@ -16,6 +16,7 @@ export type ManifestKind =
   | 'claude-code'
   | 'codex'
   | 'opencode'
+  | 'gemini-cli'
   | 'package'
   | 'unknown'
 

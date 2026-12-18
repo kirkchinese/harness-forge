@@ -10,6 +10,7 @@ import type { ForeignShell } from '../src/hooks/shell.js'
 import { renderBody } from '../src/shared/render.js'
 import { expandRule } from '../src/shared/invocation.js'
 import {
+  environmentDialect,
   ensurePluginData,
   PLUGIN_ENVIRONMENT,
   PLUGIN_VARIABLES,
@@ -102,6 +103,14 @@ describe('the runtime environment contract', () => {
       expect(contract.source).toMatch(/^https:\/\//u)
       for (const variable of [...contract.resolves, ...contract.exports, ...contract.provides ?? []]) expect(VARIABLES).toContain(variable)
     }
+  })
+
+  it('resolves Gemini CLI paths and the platform separator only for a Gemini server', () => {
+    const at = places()
+    const server = mcp({ transport: 'stdio', command: 'node', args: ['${extensionPath}${/}server.js', '${workspacePath}', '${CLAUDE_PLUGIN_ROOT}'], env: { BASE: '${workspacePath}' } })
+    const config = mcpClientConfig(server, 'demo', { ...at, dialect: environmentDialect('gemini-cli') })
+    expect(config['args']).toEqual([join(at.pluginRoot, 'server.js'), at.projectDir, '${CLAUDE_PLUGIN_ROOT}'])
+    expect(config['env']).toMatchObject({ BASE: at.projectDir })
   })
 
   describe.each(runs)('$dialect $kind', ({ dialect, kind, contract }) => {

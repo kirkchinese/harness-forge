@@ -105,6 +105,7 @@ const HARNESS_NAMES: Readonly<Record<string, string>> = {
   opencode: 'OpenCode',
   'agent-plugins': 'Agent Plugins',
   'agent-skills': 'Agent Skills',
+  'gemini-cli': 'Gemini CLI',
 }
 
 export function harnessName(source: Source): string {
@@ -136,6 +137,20 @@ export const STATE_LABEL: Record<PartState, Key> = {
   'needs-settings': 'stateNeedsSettings',
   'needs-configuration': 'stateNeedsConfiguration',
 }
+
+/** Reasons for parts a dialect reports without mounting them. Other kinds keep the generic label. */
+const UNMAPPED_REASONS = new Map<string, Key>([
+  ['gemini-command', 'reasonGeminiCommand'],
+  ['gemini-agent', 'reasonGeminiAgent'],
+  ['gemini-policy', 'reasonGeminiPolicy'],
+  ['gemini-hooks', 'reasonGeminiHooks'],
+  ['gemini-context', 'reasonGeminiContext'],
+  ['gemini-settings', 'reasonGeminiSettings'],
+  ['gemini-themes', 'reasonGeminiThemes'],
+  ['gemini-tools', 'reasonGeminiTools'],
+  ['gemini-plan', 'reasonGeminiPlan'],
+  ['gemini-migration', 'reasonGeminiMigration'],
+])
 
 export const REASON_LABEL: Record<ReasonCode, Key | undefined> = {
   'events-never-raised': 'reasonEventsNeverRaised',
@@ -314,6 +329,8 @@ export function Reasons({ part, t }: { part: Pick<Part, 'reasons'> & Partial<Pic
   return (
     <>
       {[...part.reasons, ...notes].map((reason, index) => {
+        const unmapped = reason.code === 'not-mapped' ? UNMAPPED_REASONS.get(reason.detail) : undefined
+        if (unmapped !== undefined) return <div key={index} className="hf-reason">{t(unmapped)}</div>
         const lead = REASON_LABEL[reason.code]
         // A server or tool is worded into the sentence, with the harness and the file of the settings providing it.
         if (lead !== undefined && SENTENCE_REASONS.has(reason.code)) {

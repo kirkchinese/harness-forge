@@ -260,6 +260,31 @@ export const checks: readonly Check[] = [
     },
   },
   {
+    name: 'gemini-cli',
+    async run(sandbox) {
+      const cwd = sandbox.directory('gemini-workspace')
+      const root = join(sandbox.root, 'e2e-gemini')
+      cpSync(join(FIXTURES, 'gemini-cli'), root, { recursive: true })
+      // Reuse the tiny echo server. Gemini supplies both its path and the log's workspace path.
+      cpSync(join(CLAUDE_PLUGIN, 'mcp'), join(root, 'mcp'), { recursive: true })
+      const tool = 'mcp__gemini-echo__echo'
+      const session = await runSession(sandbox, {
+        name: 'gemini-cli',
+        task: 'Load the Gemini word and echo ping.',
+        cwd,
+        preload: [root],
+        policy: steps(call('skill', { name: 'gemini-word' }), call(tool, { text: 'ping' })),
+      })
+      const [loaded] = toolResults(session.events, 'skill')
+      assert(loaded?.ok === true && loaded.text.includes('GEMINI-BODY-55a9'), `the Gemini skill did not load: ${loaded?.text ?? 'no skill call'}`)
+      assert(toolNames(firstAgentRequest(session)).includes(tool), 'the Gemini MCP tool is not offered to the model')
+      const [echoed] = toolResults(session.events, tool)
+      assert(echoed?.ok === true && echoed.text.includes('MCP-ECHO:ping'), `the Gemini MCP call failed: ${echoed?.text ?? 'no call'}`)
+      assert(readFileSync(join(cwd, 'gemini-echo.jsonl'), 'utf8').includes('ping'), 'the server did not log in the workspace')
+      return 'Gemini CLI extension detected, skill loaded and MCP paths resolved'
+    },
+  },
+  {
     name: 'instructions',
     async run(sandbox) {
       // DSH reads CLAUDE.md itself; the plugin adds what DSH does not: the user's file, .claude/CLAUDE.md and @imports.

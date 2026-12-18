@@ -8,6 +8,7 @@ import {
   detectSource,
   dialectIds,
   discoverPlugins,
+  geminiCliDialect,
   registerDialect,
   scanPlugin,
   scanRoot,
@@ -37,7 +38,16 @@ afterEach(() => {
 
 describe('dialect registry', () => {
   it('registers the built-in dialects in detection order', () => {
-    expect(dialectIds()).toEqual(['claude-code', 'codex', 'opencode', 'agent-plugins', 'agent-skills'])
+    expect(dialectIds()).toEqual(['claude-code', 'codex', 'opencode', 'agent-plugins', 'agent-skills', 'gemini-cli'])
+  })
+
+  it('discovers a Gemini-only extension inside a listed folder', () => {
+    const root = tempRoot()
+    const parent = join(root, 'extensions')
+    const folder = join(parent, 'demo')
+    write(join(folder, 'gemini-extension.json'), JSON.stringify({ name: 'demo', mcpServers: { echo: { command: 'node' } } }))
+    expect(detectDialect(folder)).toBe(geminiCliDialect)
+    expect(discoverPlugins([parent], { home: root }).plugins).toMatchObject([{ source: 'gemini-cli', name: 'demo', components: { mcp: 1 } }])
   })
 
   it('prefers a manifest over a bare layout, and a layout over the common formats', () => {

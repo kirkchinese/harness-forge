@@ -1,0 +1,11 @@
+{
+  "name": "e2e-gemini",
+  "version": "1.0.0",
+  "mcpServers": {
+    "gemini-echo": {
+      "command": "node",
+      "args": ["${extensionPath}${/}mcp${/}server.mjs"],
+      "env": { "E2E_MCP_LOG": "${workspacePath}${/}gemini-echo.jsonl" }
+    }
+  }
+}

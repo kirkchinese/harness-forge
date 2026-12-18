@@ -62,7 +62,14 @@ export interface LayoutRule {
 }
 
 /** The contracts there are: one per dialect, plus Codex reading a portable Agent Plugins package. */
-export type LayoutId = 'claude-code' | 'codex' | 'codex-portable' | 'agent-plugins' | 'agent-skills' | 'opencode'
+export type LayoutId = 'claude-code' | 'codex' | 'codex-portable' | 'agent-plugins' | 'agent-skills' | 'opencode' | 'gemini-cli'
+
+/** A location the harness reads but DSH cannot use. Report the part and why it is a gap. */
+type UnmappedRule = { readonly kind: string; readonly reason: string; readonly doc: string } & (
+  | { readonly directory: string; readonly suffix: string; readonly recursive?: true }
+  | { readonly file: string; readonly override?: string }
+  | { readonly key: string }
+)
 
 /** One dialect's plugin layout. */
 export interface LayoutContract {
@@ -73,6 +80,7 @@ export interface LayoutContract {
   readonly manifests: readonly string[]
   readonly doc: string
   readonly parts: Readonly<Partial<Record<LayoutPart, LayoutRule>>>
+  readonly unmapped?: readonly UnmappedRule[]
   /** Whether a `SKILL.md` at the root makes the root itself one skill, and what wins when a skills folder is there too. */
   readonly rootSkill?: RootSkillRule
 }
@@ -208,6 +216,33 @@ const AGENT_SKILLS: LayoutContract = {
   rootSkill: { wins: 'root', doc: `${AGENT_SKILLS_DOC}#directory-structure` },
 }
 
+const GEMINI_DOC = 'https://geminicli.com/docs/extensions/reference/'
+const GEMINI_MANIFEST = `${GEMINI_DOC}#gemini-extensionjson`
+
+/** Gemini CLI extensions have a single manifest. Neither of the common MCP files belongs to it. */
+const GEMINI_CLI: LayoutContract = {
+  id: 'gemini-cli',
+  label: 'Gemini CLI',
+  manifests: ['gemini-extension.json'],
+  doc: GEMINI_MANIFEST,
+  parts: {
+    skills: { defaults: ['skills'], keys: [], shapes: [], combine: 'fixed', doc: `${GEMINI_DOC}#agent-skills` },
+    mcpServers: { defaults: [], keys: ['mcpServers'], shapes: ['inline'], combine: 'replace', doc: GEMINI_MANIFEST },
+  },
+  unmapped: [
+    { kind: 'gemini-command', directory: 'commands', suffix: '.toml', recursive: true, reason: 'Gemini CLI TOML prompts need a command adapter', doc: `${GEMINI_DOC}#custom-commands` },
+    { kind: 'gemini-agent', directory: 'agents', suffix: '.md', reason: 'Gemini CLI sub-agents use their own agent definitions', doc: `${GEMINI_DOC}#sub-agents` },
+    { kind: 'gemini-policy', directory: 'policies', suffix: '.toml', reason: 'Rules require the Gemini CLI policy engine', doc: `${GEMINI_DOC}#policy-engine` },
+    { kind: 'gemini-hooks', file: 'hooks/hooks.json', reason: 'Gemini CLI hook events and payloads have no adapter', doc: `${GEMINI_DOC}#hooks` },
+    { kind: 'gemini-context', file: 'GEMINI.md', override: 'contextFileName', reason: 'Gemini CLI extension context is not injected into DSH', doc: GEMINI_MANIFEST },
+    { kind: 'gemini-settings', key: 'settings', reason: 'Gemini CLI prompts for extension settings at install time', doc: `${GEMINI_DOC}#extension-settings` },
+    { kind: 'gemini-themes', key: 'themes', reason: 'Themes target the Gemini CLI interface', doc: `${GEMINI_DOC}#themes` },
+    { kind: 'gemini-tools', key: 'excludeTools', reason: 'Gemini CLI tool exclusions do not carry over to DSH', doc: GEMINI_MANIFEST },
+    { kind: 'gemini-plan', key: 'plan', reason: 'Gemini CLI plan storage is configured separately from DSH', doc: GEMINI_MANIFEST },
+    { kind: 'gemini-migration', key: 'migratedTo', reason: 'Only the Gemini CLI updater follows extension migrations', doc: GEMINI_MANIFEST },
+  ],
+}
+
 /** OpenCode: `opencode.json(c)` and its `.opencode/` folders; read by its own scanner (`opencode/scan.ts`). */
 const OPENCODE: LayoutContract = {
   id: 'opencode',
@@ -285,6 +320,7 @@ const CONTRACTS: Readonly<Record<LayoutId, LayoutContract>> = {
   'codex-portable': CODEX_PORTABLE,
   'agent-plugins': AGENT_PLUGINS,
   'agent-skills': AGENT_SKILLS,
+  'gemini-cli': GEMINI_CLI,
   opencode: OPENCODE,
 }
 
@@ -305,8 +341,8 @@ export function layoutContract(id: LayoutId): LayoutContract {
  */
 export function layoutFor(manifestKind: ManifestKind, source: string, portableRoot = false): LayoutContract {
   if (source === 'codex' && portableRoot) return CODEX_PORTABLE
-  if (manifestKind === 'claude-code' || manifestKind === 'codex' || manifestKind === 'agent-plugins' || manifestKind === 'agent-skills' || manifestKind === 'opencode') return CONTRACTS[manifestKind]
-  if (source === 'claude-code' || source === 'codex' || source === 'agent-skills' || source === 'opencode') return CONTRACTS[source]
+  if (manifestKind === 'claude-code' || manifestKind === 'codex' || manifestKind === 'agent-plugins' || manifestKind === 'agent-skills' || manifestKind === 'opencode' || manifestKind === 'gemini-cli') return CONTRACTS[manifestKind]
+  if (source === 'claude-code' || source === 'codex' || source === 'agent-skills' || source === 'opencode' || source === 'gemini-cli') return CONTRACTS[source]
   return AGENT_PLUGINS
 }
 
@@ -322,8 +358,7 @@ export const HARNESS_MANIFESTS: ReadonlyArray<{ readonly path: string; readonly 
   // https://docs.github.com/copilot/how-tos/copilot-cli/customize-copilot/plugins-creating — Copilot CLI plugins.
   { path: '.github/plugin/plugin.json', label: 'GitHub Copilot' },
   { path: '.kimi-code-plugin/plugin.json', label: 'Kimi Code' },
-  // https://geminicli.com/docs/extensions/ — a Gemini CLI extension's manifest.
-  { path: 'gemini-extension.json', label: 'Gemini CLI' },
+  { path: 'gemini-extension.json', label: GEMINI_CLI.label },
   { path: 'plugin.json', label: 'Agent Plugins' },
   { path: 'opencode.json', label: 'OpenCode' },
 ]

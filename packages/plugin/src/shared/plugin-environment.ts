@@ -28,12 +28,12 @@
  * @module @kirkchinese/harness-forge
  */
 import { lstatSync, mkdirSync, opendirSync, type Dir } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { codexHome } from '@kirkchinese/harness-forge-core'
 import { removeTree } from './remove-tree.js'
 
 /** The harnesses whose plugin environment differs. */
-export type EnvironmentDialect = 'claude-code' | 'codex' | 'agent-plugins' | 'opencode'
+export type EnvironmentDialect = 'claude-code' | 'codex' | 'agent-plugins' | 'opencode' | 'gemini-cli'
 
 /**
  * The kinds of plugin part with their own environment. `content` is a skill's,
@@ -51,6 +51,7 @@ export type PluginVariable =
   | 'CLAUDE_PLUGIN_ROOT' | 'CLAUDE_PLUGIN_DATA' | 'CLAUDE_PROJECT_DIR' | 'CLAUDE_SKILL_DIR' | 'CLAUDE_SESSION_ID'
   | 'PLUGIN_ROOT' | 'PLUGIN_DATA'
   | 'CODEX_HOME' | 'CODEX_MCP_NODE_PATH'
+  | 'extensionPath' | 'workspacePath'
 
 /** Where a part lives and runs: what the variables stand for. */
 export interface PartPlaces {
@@ -83,6 +84,8 @@ export const PLUGIN_VARIABLES: Readonly<Record<PluginVariable, VariableSpec>> = 
   CLAUDE_PROJECT_DIR: { value: places => places.projectDir, directory: true },
   CLAUDE_SKILL_DIR: { value: places => places.skillDir, directory: true },
   CLAUDE_SESSION_ID: { value: places => places.sessionId, directory: false },
+  extensionPath: { value: places => places.pluginRoot, directory: true },
+  workspacePath: { value: places => places.projectDir, directory: true },
   PLUGIN_ROOT: { value: places => places.pluginRoot, directory: true },
   PLUGIN_DATA: { value: places => places.dataDir, directory: true, data: true },
   CODEX_HOME: { value: () => codexHome(), directory: true },
@@ -100,6 +103,8 @@ export interface PartContract {
   readonly provides?: readonly PluginVariable[]
   /** Whether any other `${VAR}` and `${VAR:-default}` reads the environment; otherwise it stays as written. */
   readonly environment?: true
+  /** Whether `${/}` expands to this platform's path separator. */
+  readonly pathSeparator?: true
   /** Variables set in the process environment of what the part starts, after its own configured `env`. */
   readonly exports: readonly PluginVariable[]
   /** `CLAUDE_PLUGIN_OPTION_<KEY>` is exported for each user-config option. */
@@ -135,6 +140,8 @@ const PORTABLE: readonly PluginVariable[] = ['PLUGIN_ROOT', 'PLUGIN_DATA']
  * neither, so a plugin written for it does not rely on them. They are exported only: fields resolve Claude Code's names.
  */
 const CLAUDE_EXPORTS: readonly PluginVariable[] = [...CLAUDE_PATHS, ...PORTABLE]
+const GEMINI_PATHS = ['extensionPath', 'workspacePath'] as const
+const GEMINI_VARIABLES = 'https://geminicli.com/docs/extensions/reference/#variables'
 /** A kind of part Harness Forge does not run: nothing resolves and nothing is exported. */
 const NOT_RUN = { fields: [], resolves: [], exports: [], runs: false } as const
 
@@ -187,6 +194,11 @@ export const PLUGIN_ENVIRONMENT: Readonly<Record<EnvironmentDialect, Readonly<Pa
     // Hooks are a client extension; one written for Claude Code runs with Claude Code's environment.
     'hook-command': { fields: ['command', 'args'], resolves: CLAUDE_PATHS, exports: CLAUDE_EXPORTS, options: true, userConfig: ['command', 'args'], runs: true, source: CLAUDE_REFERENCE },
   },
+  'gemini-cli': {
+    'mcp-stdio': { fields: ['command', 'args', 'env', 'cwd'], resolves: GEMINI_PATHS, pathSeparator: true, exports: [], runs: true, source: GEMINI_VARIABLES },
+    'mcp-remote': { fields: ['url', 'headers'], resolves: GEMINI_PATHS, pathSeparator: true, exports: [], runs: true, source: GEMINI_VARIABLES },
+    'hook-command': { ...NOT_RUN, source: 'https://geminicli.com/docs/extensions/reference/#hooks' },
+  },
   opencode: {
     // A plugin module receives `{ project, directory, worktree, … }`, not variables.
     'opencode-plugin': { fields: [], resolves: [], exports: [], runs: true, source: 'https://opencode.ai/docs/plugins/' },
@@ -199,7 +211,7 @@ export const PLUGIN_ENVIRONMENT: Readonly<Record<EnvironmentDialect, Readonly<Pa
 
 /** The environment a plugin of this source runs with: Agent Skills and a person's own assets use Claude Code's. */
 export function environmentDialect(source: string | undefined): EnvironmentDialect {
-  return source === 'codex' || source === 'agent-plugins' || source === 'opencode' ? source : 'claude-code'
+  return source === 'codex' || source === 'agent-plugins' || source === 'opencode' || source === 'gemini-cli' ? source : 'claude-code'
 }
 
 /** One part's contract; a kind its harness does not have runs with Claude Code's. */
@@ -279,6 +291,11 @@ export function expandField(text: string, contract: PartContract, places: PartPl
     if (close < start + 2) close = text.indexOf('}', start + 2)
     if (start === -1 || close === -1) return out + text.slice(index)
     const inner = text.slice(start + 2, close)
+    if (inner === '/' && contract.pathSeparator === true) {
+      out += text.slice(index, start) + sep
+      index = close + 1
+      continue
+    }
     const option = contract.userConfig !== undefined ? /^user_config\.([A-Za-z_][A-Za-z0-9_]*)$/u.exec(inner) : null
     if (option !== null) {
       const content = contract.userConfig?.includes('body') === true

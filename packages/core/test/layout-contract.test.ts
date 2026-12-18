@@ -2,6 +2,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { collectGaps } from '../src/assess.js'
+import { detectDialect, scanRoot } from '../src/dialects/registry.js'
 import { scanPlugin } from '../src/manifest.js'
 import { layoutContracts } from '../src/dialects/layout-contract.js'
 import { scanOpenCodeProject } from '../src/dialects/opencode/scan.js'
@@ -122,6 +124,7 @@ describe('layout contracts', () => {
   it('gives every rule a doc, and says why where the harness does not document it', () => {
     for (const contract of layoutContracts()) {
       expect(contract.doc, contract.id).toMatch(/^https:\/\//u)
+      for (const rule of contract.unmapped ?? []) expect(rule.doc, rule.kind).toMatch(/^https:\/\//u)
       for (const [part, rule] of Object.entries(contract.parts)) {
         expect(rule.doc, `${contract.id} ${part}`).toMatch(/^https:\/\//u)
         if (rule.combine === 'fixed') expect(rule.keys, `${contract.id} ${part}`).toEqual([])
@@ -180,6 +183,83 @@ const CHROME_DEVTOOLS = {
   'skills/chrome-devtools/SKILL.md': SKILL('chrome-devtools'),
 }
 
+describe('Gemini CLI extensions', () => {
+  it('discovers the root manifest before layout guesses and reads only its own servers and skills', () => {
+    const root = plugin({
+      'gemini-extension.json': {
+        name: 'sample', version: '1.0.0', description: 'A sample extension',
+        mcpServers: {
+          local: { command: 'node', args: ['${extensionPath}${/}server.js'], cwd: '${workspacePath}', env: { ROOT: '${extensionPath}' } },
+          remote: { httpUrl: 'https://example.com/mcp', headers: { Demo: 'value' } },
+          events: { url: 'https://example.com/sse' },
+        },
+      },
+      'package.json': { name: 'unrelated' },
+      '.mcp.json': { mcpServers: { claude: { command: 'ignored' } } },
+      'mcp.json': { mcpServers: { portable: { command: 'ignored' } } },
+      'skills/demo/SKILL.md': SKILL('demo'),
+    })
+    expect(detectDialect(root, false)?.id).toBe('gemini-cli')
+    const scanned = scanRoot(root)
+    expect(scanned).toMatchObject({ id: 'gemini-cli:sample', version: '1.0.0', ref: { manifestKind: 'gemini-cli' } })
+    expect(names(scanned, 'skill')).toEqual(['demo'])
+    expect(servers(scanned)).toMatchObject([
+      { name: 'local', transport: 'stdio', command: 'node', args: ['${extensionPath}${/}server.js'], cwd: '${workspacePath}', env: { ROOT: '${extensionPath}' } },
+      { name: 'remote', transport: 'streamable-http', url: 'https://example.com/mcp', headers: { Demo: 'value' } },
+      { name: 'events', transport: 'sse', url: 'https://example.com/sse' },
+    ])
+    expect(servers(scanned).some(server => server.notStarted !== undefined)).toBe(false)
+    expect(scanned.warnings.map(warning => warning.code)).not.toContain('other-harness-manifests')
+  })
+
+  it('reports unsupported Gemini features as gaps without running them or reading Claude components', () => {
+    const scanned = scanRoot(plugin({
+      'gemini-extension.json': {
+        name: 'demo', contextFileName: 'guide.md', settings: [{ name: 'Mode', envVar: 'MODE' }], themes: [{ name: 'ink' }],
+        excludeTools: ['example'], plan: { directory: 'plans' }, migratedTo: 'https://example.com/extension',
+      },
+      'commands/group/example.toml': 'prompt = "example"',
+      'commands/other.md': MARKDOWN('other'),
+      'agents/reviewer.md': MARKDOWN('reviewer'),
+      'hooks/hooks.json': HOOKS('SessionStart'),
+      'policies/demo.toml': '',
+      'guide.md': 'Custom context',
+      'GEMINI.md': 'Ignored',
+    }))
+    expect(scanned.components.every(component => component.kind === 'other')).toBe(true)
+    expect(Object.fromEntries(scanned.components.map(component => [component.name, component.path]))).toEqual({
+      'gemini-command-group-example': 'commands/group/example.toml',
+      'gemini-agent-reviewer': 'agents/reviewer.md',
+      'gemini-hooks': 'hooks/hooks.json',
+      'gemini-policy-demo': 'policies/demo.toml',
+      'gemini-context': 'guide.md',
+      'gemini-settings': 'gemini-extension.json',
+      'gemini-themes': 'gemini-extension.json',
+      'gemini-tools': 'gemini-extension.json',
+      'gemini-plan': 'gemini-extension.json',
+      'gemini-migration': 'gemini-extension.json',
+    })
+    expect(new Set(scanned.components.map(component => component.id)).size).toBe(scanned.components.length)
+    const gaps = collectGaps(scanned).filter(gap => gap.kind === 'unsupported-component')
+    expect(gaps.map(gap => gap.componentId).sort()).toEqual(scanned.components.map(component => component.id).sort())
+    for (const gap of gaps) expect(gap.detail).toContain('Gemini')
+  })
+
+  it('reports default context only when it exists and no contextFileName overrides it', () => {
+    const scanned = scanRoot(plugin({ 'gemini-extension.json': { name: 'sample' }, 'GEMINI.md': 'Context' }))
+    expect(scanned.components).toMatchObject([{ kind: 'other', path: 'GEMINI.md' }])
+  })
+
+  it('does not fall back to a different manifest or interpret mcpServers as a file', () => {
+    const other = { 'plugin.json': { name: 'portable', $schema: PORTABLE_SCHEMA }, 'mcp.json': { mcpServers: { unrelated: { command: 'ignored' } } } }
+    for (const [manifest, code] of [['{', 'manifest-invalid'], [{ name: 'demo', mcpServers: './mcp.json' }, 'mcp-invalid']] as const) {
+      const scanned = scanRoot(plugin({ 'gemini-extension.json': manifest, ...other }), 'gemini-cli')
+      expect(servers(scanned)).toEqual([])
+      expect(scanned.warnings.map(warning => warning.code)).toContain(code)
+    }
+  })
+})
+
 describe('real plugin shapes', () => {
   it('reads arxiv-mcp-server as Claude Code: one arxiv server, from .mcp.json', () => {
     const scanned = scanPlugin(plugin(ARXIV), { source: 'claude-code' }).plugin
@@ -201,6 +281,20 @@ describe('real plugin shapes', () => {
     })])
     expect(scanned.warnings.find(warning => warning.code === 'other-harness-manifests')?.message)
       .toBe('also has manifests for Codex, Cursor, GitHub Copilot, Kimi Code, Gemini CLI, Agent Plugins; using the Claude Code one')
+  })
+
+  it('reads only the Gemini extension of chrome-devtools-mcp when requested', () => {
+    const root = plugin(CHROME_DEVTOOLS)
+    expect(detectDialect(root)?.id).toBe('claude-code')
+    const scanned = scanRoot(root, 'gemini-cli')
+    expect(servers(scanned)).toEqual([expect.objectContaining({
+      id: 'gemini-cli:chrome-devtools-mcp:mcp:chrome-devtools',
+      args: ['chrome-devtools-mcp@1.14.0'],
+      path: 'gemini-extension.json',
+      declaredIn: 'gemini-extension.json#mcpServers',
+    })])
+    expect(scanned.warnings.find(warning => warning.code === 'other-harness-manifests')?.message)
+      .toBe('also has manifests for Claude Code, Codex, Cursor, GitHub Copilot, Kimi Code, Agent Plugins; using the Gemini CLI one')
   })
 
   it('reads a plugin with six harness manifests through each dialect once', () => {
