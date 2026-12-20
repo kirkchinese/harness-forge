@@ -1,10 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { Session, pluginRecordOf } from '@deepseek-ai/dsh-session'
-import { HookBroker, type HookObservation } from '../src/hooks/broker.js'
+import { HookBroker, type HookBrokerHost, type HookObservation } from '../src/hooks/broker.js'
 import { parseHookTable } from '../src/hooks/config.js'
 import { createForeignShell } from '../src/hooks/shell.js'
 
@@ -120,12 +120,14 @@ interface LabSettings {
 const node = (mode: string, extra: Record<string, unknown> = {}) => ({ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/hook.js', mode], ...extra })
 const shellForm = (mode: string, extra: Record<string, unknown> = {}) => ({ type: 'command', command: `node "\${CLAUDE_PLUGIN_ROOT}/hook.js" ${mode}`, ...extra })
 
-function lab(hooks: Record<string, unknown>, dialect: 'claude-code' | 'codex' = 'claude-code', settings: LabSettings = {}): Lab {
+function lab(hooks: Record<string, unknown>, dialect: 'claude-code' | 'codex' = 'claude-code', settings: LabSettings = {}, host: Partial<HookBrokerHost> = {}): Lab {
   const root = mkdtempSync(join(tmpdir(), 'harness-forge-broker-'))
   temporary.push(root)
   writeFileSync(join(root, 'hook.js'), HOOK_SCRIPT, 'utf8')
   const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
   const executed: Array<{ name: string; args: unknown }> = []
+  /** DSH's agent service: a lab agent is found by session id once `agent/created` has announced it. */
+  const agents = new Map<string, unknown>()
   const tools = {
     get: (name: string) => ({
       execute: async (args: unknown) => {
@@ -136,10 +138,10 @@ function lab(hooks: Record<string, unknown>, dialect: 'claude-code' | 'codex' = 
     }),
   }
   // Cordis fibers: DSH's tree above Harness Forge's own.
-  const host = { state: 2 }
+  const shutdown = { state: 2 }
   const ctx = {
-    fiber: { state: 2, parent: { fiber: host } },
-    get: (name: string) => (name === 'tools' ? tools : undefined),
+    fiber: { state: 2, parent: { fiber: shutdown } },
+    get: (name: string) => (name === 'tools' ? tools : name === 'agents' ? { get: (id: string) => agents.get(id) } : undefined),
     on(name: string, listener: (...args: unknown[]) => unknown) {
       listeners.set(name, [...listeners.get(name) ?? [], listener])
       return () => {}
@@ -154,12 +156,17 @@ function lab(hooks: Record<string, unknown>, dialect: 'claude-code' | 'codex' = 
     environment: () => settings.env ?? {},
     permissionRules: () => ({ allow: settings.rules?.allow ?? [], deny: settings.rules?.deny ?? [], ask: settings.rules?.ask ?? [] }),
     hooksDisabled: () => settings.disableAllHooks === true,
+    ...host,
   })
   const stop = broker.install()
   broker.add({ componentId: 'demo:hooks', pluginId: 'claude-code:demo', dialect, pluginRoot: root, dataDir: root, table: parseHookTable({ hooks }), origin: settings.origin ?? 'plugin' })
   return {
     broker,
-    emit: async (event, ...args) => listeners.get(event)?.[0]?.(...args),
+    emit: async (event, ...args) => {
+      const created = (args[0] as { agent?: FakeAgent } | undefined)?.agent
+      if (event === 'agent/created' && created !== undefined) agents.set(created.session.header.id, created)
+      return listeners.get(event)?.[0]?.(...args)
+    },
     observations,
     root,
     seen: () => existsSync(join(root, 'seen.jsonl'))
@@ -167,9 +174,13 @@ function lab(hooks: Record<string, unknown>, dialect: 'claude-code' | 'codex' = 
       : [],
     executed,
     stop: async () => { await stop() },
-    host,
+    host: shutdown,
   }
 }
+
+/** The structured error identity of a hook denial / block, as `dsh-hooks-claude-code` records it (`dsh-hook-protocol` 0.3 errors.ts). */
+const HOOK_DENIED = { name: 'HookError', code: 'HOOK_DENIED' }
+const HOOK_BLOCKED = { name: 'HookError', code: 'HOOK_BLOCKED' }
 
 const exec = (agent: FakeAgent, name: string, args: Record<string, unknown>, callId = 'call-1') => ({ name, arguments: args, callId, agent, signal: new AbortController().signal })
 const allow = async () => ({ kind: 'allow' })
@@ -223,7 +234,12 @@ describe('HookBroker — PreToolUse', () => {
   it('takes a JSON deny reason and lets deny win over allow from another hook', async () => {
     const hooks = lab({ PreToolUse: [{ matcher: 'Bash', hooks: [node('perm-allow'), node('deny-json')] }] })
     const decision = await hooks.emit('tools/pre-execute', exec(fakeAgent(), 'pwsh', { command: 'ls' }), allow)
-    expect(decision).toEqual({ kind: 'deny', reason: 'json says no' })
+    expect(decision).toEqual({ kind: 'deny', reason: 'json says no', info: HOOK_DENIED })
+  })
+
+  it('marks a denial a mod\'s tool.check turned the verdict into with the hook error identity too', async () => {
+    const checked = lab({}, 'claude-code', {}, { checks: () => true, check: async () => ({ decision: 'deny', reason: 'mod says no' }) })
+    expect(await checked.emit('tools/pre-execute', exec(fakeAgent(), 'read', { file_path: 'a' }), allow)).toEqual({ kind: 'deny', reason: 'mod says no', info: HOOK_DENIED })
   })
 
   it('runs updatedInput with the rewritten arguments through tools/execute', async () => {
@@ -302,7 +318,7 @@ describe('HookBroker — PreToolUse', () => {
   it('stops the agent on continue:false and records the reason for the user', async () => {
     const hooks = lab({ PreToolUse: [{ hooks: [node('halt')] }] })
     const agent = fakeAgent()
-    expect(await hooks.emit('tools/pre-execute', exec(agent, 'read', { file_path: 'a' }), allow)).toEqual({ kind: 'deny', reason: 'build failed' })
+    expect(await hooks.emit('tools/pre-execute', exec(agent, 'read', { file_path: 'a' }), allow)).toEqual({ kind: 'deny', reason: 'build failed', info: HOOK_DENIED })
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(agent.cancelled).toEqual([{ kind: 'hook', reason: 'build failed' }])
     expect(notices(agent)).toEqual([expect.objectContaining({ kind: 'stopped', text: 'build failed' })])
@@ -311,7 +327,7 @@ describe('HookBroker — PreToolUse', () => {
   it('runs shell-form commands in Git Bash with the plugin variables exported', async () => {
     const hooks = lab({ PreToolUse: [{ matcher: 'Read', hooks: [shellForm('deny-json')] }] })
     const decision = await hooks.emit('tools/pre-execute', exec(fakeAgent(), 'read', { file_path: 'a' }), allow)
-    expect(decision).toEqual({ kind: 'deny', reason: 'json says no' })
+    expect(decision).toEqual({ kind: 'deny', reason: 'json says no', info: HOOK_DENIED })
   })
 })
 
@@ -433,9 +449,9 @@ describe('HookBroker — prompts, sessions and turns', () => {
 
   it('keeps blocking when a hook that printed the marker exits 2 or is onFailure "block"', async () => {
     const exit2 = lab({ PreToolUse: [{ hooks: [node('marker-exit2')] }] })
-    expect(await exit2.emit('tools/pre-execute', exec(fakeAgent(), 'read', { file_path: 'a' }), allow)).toMatchObject({ kind: 'deny', reason: expect.stringContaining('no rm') })
+    expect(await exit2.emit('tools/pre-execute', exec(fakeAgent(), 'read', { file_path: 'a' }), allow)).toMatchObject({ kind: 'deny', reason: expect.stringContaining('no rm'), info: HOOK_DENIED })
     const failing = lab({ PreToolUse: [{ hooks: [node('marker-context', { onFailure: 'block' })] }] })
-    expect(await failing.emit('tools/pre-execute', exec(fakeAgent(), 'read', { file_path: 'a' }), allow)).toMatchObject({ kind: 'deny', reason: expect.stringContaining('several JSON values') })
+    expect(await failing.emit('tools/pre-execute', exec(fakeAgent(), 'read', { file_path: 'a' }), allow)).toMatchObject({ kind: 'deny', reason: expect.stringContaining('several JSON values'), info: HOOK_DENIED })
   })
 
   it('counts a marker-only run of a once-only skill hook as done, so it runs once', async () => {
@@ -469,11 +485,51 @@ describe('HookBroker — prompts, sessions and turns', () => {
   })
 })
 
+describe('HookBroker — CwdChanged', () => {
+  it('fires on both directory-change events, DSH 0.2 `working-directory/change` and 0.3 `workspace-root/change`, and resets the cwd env file', async () => {
+    const hooks = lab({ CwdChanged: [{ hooks: [node('default')] }] })
+    const first = join(hooks.root, 'first')
+    const second = join(hooks.root, 'second')
+    mkdirSync(first)
+    mkdirSync(second)
+    const agent = fakeAgent('session-cd')
+    await hooks.emit('agent/created', { agent, source: 'startup', signal: new AbortController().signal })
+    const envFile = join(hooks.root, 'data', 'env', 'session-cd.cwd.sh')
+    const change = async (type: string, data: Record<string, unknown>) => {
+      mkdirSync(join(hooks.root, 'data', 'env'), { recursive: true })
+      writeFileSync(envFile, 'export STALE=1\n')
+      await hooks.emit('session/event', agent.session, { type, data })
+      await hooks.broker.drain()
+      // The hook ran against an emptied file (it writes nothing), not the old exports.
+      expect(readFileSync(envFile, 'utf8')).toBe('')
+    }
+    await change('working-directory/change', { cwd: first })
+    // 0.3 records `{ cwd, host? }`: the local directory is `cwd` whether or not a host is selected.
+    await change('workspace-root/change', { cwd: second, host: { id: 'box', cwd: '/srv/app' } })
+    const changed = hooks.seen().filter(item => item.event['hook_event_name'] === 'CwdChanged')
+    expect(changed.map(item => [item.event['old_cwd'], item.event['new_cwd']])).toEqual([['', first], [first, second]])
+  }, 30_000)
+
+  it('does not fire for what DSH 0.3 records without a change: where a Session starts, and a host selection', async () => {
+    const hooks = lab({ CwdChanged: [{ hooks: [node('default')] }] })
+    const here = join(hooks.root, 'here')
+    mkdirSync(here)
+    const agent = fakeAgent('session-start')
+    await hooks.emit('agent/created', { agent, source: 'startup', signal: new AbortController().signal })
+    // `ensure` records the starting directory of a Session that has none yet.
+    await hooks.emit('session/event', agent.session, { type: 'workspace-root/change', data: { cwd: here } })
+    // A host selection keeps the local directory.
+    await hooks.emit('session/event', agent.session, { type: 'workspace-root/change', data: { cwd: here, host: { id: 'box', cwd: '/srv/app' } } })
+    await hooks.broker.drain()
+    expect(hooks.seen().filter(item => item.event['hook_event_name'] === 'CwdChanged')).toEqual([])
+  }, 30_000)
+})
+
 describe('HookBroker — Codex dialect', () => {
   it('matches apply_patch for a DSH edit and replaces the result on a PostToolUse block', async () => {
     const hooks = lab({ PostToolUse: [{ matcher: '^apply_patch$', hooks: [node('exit2')] }] }, 'codex')
     const decision = await hooks.emit('tools/post-execute', exec(fakeAgent(), 'edit', { file_path: 'a.ts', old_string: 'a', new_string: 'b' }), { isError: false, content: [{ type: 'text', text: 'ok' }] }, accept)
-    expect(decision).toMatchObject({ kind: 'block', feedback: [{ type: 'text', text: 'Blocked: no rm' }] })
+    expect(decision).toMatchObject({ kind: 'block', feedback: [{ type: 'text', text: 'Blocked: no rm' }], info: HOOK_BLOCKED })
     expect(hooks.seen()[0]?.event).toMatchObject({ tool_name: 'apply_patch', tool_input: { command: expect.stringContaining('*** Update File:') }, turn_id: expect.any(String) })
   })
 })

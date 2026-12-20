@@ -195,6 +195,8 @@ Harness Forge 安装过的内容记录在配置档的 `.harness-forge/state.json
 
 远程 MCP 服务和调用外部程序的 hook 需要网络或本机上有那些程序；缺少时这个部分以对应错误失败。
 
+DSH 0.3 内置的 Chat 预设只提供 `web_search` 和 `web_fetch`（`dsh-web-app` 的 `presets/chat.patch.yml` 里，`@deepseek-ai/dsh-tool-registry-native` 一行设了 `allow: [web_search, web_fetch]`），所以迁移来的插件的工具和 Harness Forge 自己的工具在 Chat 里不会提供；需要它们时请换用别的预设。
+
 ## 从网络获取的插件
 
 **获取插件** 按工具能获取的内容如下。插件都走与本地插件相同的安装路径，所以上面各表同样适用于它的各个部分。

@@ -195,6 +195,8 @@ A plugin that declares no license is fine to use locally. The assessment still r
 
 Remote MCP servers and hooks that call programs need the network or those programs on your machine; when they are missing, the part fails with that error.
 
+In DSH 0.3 the built-in Chat preset offers only `web_search` and `web_fetch` (its `@deepseek-ai/dsh-tool-registry-native` row has `allow: [web_search, web_fetch]`, in `dsh-web-app`'s `presets/chat.patch.yml`), so tools from migrated plugins and Harness Forge's own tools are not offered in Chat; use another preset for them.
+
 ## Plugins from the internet
 
 What **Get plugins** can fetch, by harness. Everything is installed through the same path as a local plugin, so the tables above apply to its parts.

@@ -72,11 +72,20 @@ export class SessionEvents {
         }
         return
       }
-      case 'working-directory/change': {
+      // DSH 0.3 records a directory change as `workspace-root/change` `{ cwd, host? }` (`cwd`: the absolute local directory from
+      // then on; `host`: a non-local execution host, which the hooks' directory does not follow), and marks `working-directory/change`
+      // "No writer records this event" (`dsh-working-directory` `types/index.d.ts`); DSH 0.2 writes only the latter.
+      case 'working-directory/change':
+      case 'workspace-root/change': {
         if (agent === undefined) return
         const state = this.engine.state(session)
-        const oldCwd = state.cwd ?? session.header.cwd ?? ''
+        const previous = state.cwd ?? session.header.cwd
+        const oldCwd = previous ?? ''
         state.cwd = String(data['cwd'] ?? '')
+        // DSH 0.3 also records the directory a Session starts in (`ensure` of `dsh-working-directory` appends one when the
+        // Session has none), and a host selection keeps the local directory: neither is a change. A first 0.3 record
+        // with nothing before it says only where the Session starts.
+        if (state.cwd === oldCwd || (previous === undefined && event.type === 'workspace-root/change')) return
         this.engine.clearEnv(session, 'cwd')
         if (this.engine.has('CwdChanged')) {
           this.detachedEvent(agent, { event: 'CwdChanged', fields: { old_cwd: oldCwd, new_cwd: state.cwd }, cwd: state.cwd }, true, this.engine.envFile(session, 'cwd'))

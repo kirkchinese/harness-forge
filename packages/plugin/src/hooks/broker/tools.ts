@@ -8,7 +8,7 @@ import { specific } from '../output.js'
 import { dshInput, dshValue, foreignTool, isShellTool, shellFailure } from '../vocabulary.js'
 import { dshService } from '../../dsh/host.js'
 import type { HookEngine } from './engine.js'
-import { isRecord, textOf } from './helpers.js'
+import { hookBlockInfo, hookDenial, isRecord, textOf } from './helpers.js'
 import { messageOf } from '../../shared/util.js'
 import type { AgentLike, ApprovalRequest, HookBrokerHost, Occurrence, PostDecision, QuestionAnswer, QuestionRequest, Ran, ToolDefinitionLike, ToolExecutionLike, ToolResultLike, ToolVerdict } from './types.js'
 
@@ -74,7 +74,7 @@ export class ToolGate {
     if (answer.decision === verdict.decision && answer.reason === verdict.reason) return decided
     if (answer.decision === 'deny') {
       this.markDenied(exec.callId)
-      return { kind: 'deny', reason: answer.reason ?? `Permission to use ${exec.name} has been denied.` }
+      return hookDenial(answer.reason ?? `Permission to use ${exec.name} has been denied.`)
     }
     return answer.decision === 'allow' ? { kind: 'allow' } : { kind: 'ask', ...(answer.reason !== undefined ? { reason: answer.reason } : {}) }
   }
@@ -98,7 +98,7 @@ export class ToolGate {
     if (stop !== undefined) {
       this.markDenied(callId)
       if (exec.agent !== undefined) this.engine.halt(exec.agent, 'PreToolUse', stop, results)
-      return { kind: 'deny', reason: stop }
+      return hookDenial(stop)
     }
     // deny > defer > ask > allow.
     const decisions = results.map(ran => ({ ran, decision: this.permissionDecision(ran) }))
@@ -109,7 +109,7 @@ export class ToolGate {
       if (deny.decision?.endTurn === true && exec.agent !== undefined) this.engine.halt(exec.agent, 'PreToolUse', reason, results)
       if (contexts.length > 0 && exec.agent !== undefined) for (const text of contexts) exec.agent.inject(this.engine.contextMessage(exec.agent, 'PreToolUse', text))
       this.behind(callId, { hook: 'PreToolUse' })
-      return { kind: 'deny', reason }
+      return hookDenial(reason)
     }
     // `defer` only applies to non-interactive runs; DSH sessions are interactive, as in Claude Code's terminal.
     const rewritten = [...decisions].reverse().find(item => item.decision?.updatedInput !== undefined)
@@ -126,6 +126,7 @@ export class ToolGate {
     if (verdict?.kind === 'deny') {
       this.markDenied(callId)
       this.behind(callId, { rule: verdict.rule })
+      // A permission rule, not a hook: no hook error identity.
       return { kind: 'deny', reason: `Permission to use ${verdict.tool} has been denied by the rule ${verdict.rule}.` }
     }
     if (callId !== undefined) this.calls.get(callId)?.contexts.push(...contexts)
@@ -241,7 +242,7 @@ export class ToolGate {
       ...(codex ? [] : blocks.map(reason => this.engine.contextMessage(agent, event, `${event} hook blocking error: ${reason}`))),
     ].filter(item => item !== undefined)
     if (codex && blocks.length > 0) {
-      return { kind: 'block', feedback: [{ type: 'text', text: blocks.join('\n') }], ...(reminders.length > 0 ? { additionalContexts: reminders } : {}) }
+      return { kind: 'block', feedback: [{ type: 'text', text: blocks.join('\n') }], info: hookBlockInfo(), ...(reminders.length > 0 ? { additionalContexts: reminders } : {}) }
     }
     const replacement = this.outputReplacement(exec.name, result, results)
     const downstream = await next()

@@ -172,4 +172,18 @@ describe('mountAgentPreset', () => {
     const ctx = { get: () => undefined } as unknown as Context
     await expect(mountAgentPreset(ctx, agent(), 'demo')).rejects.toThrow(/Web and Desktop/u)
   })
+
+  it('fails the agent with the way out when the profile has no default preset (DSH 0.3), registering nothing', async () => {
+    const calls: string[] = []
+    const ctx = {
+      get: () => ({
+        defaultId: undefined,
+        // The 0.3 registry's answer to an unknown id, `undefined` included.
+        async readDocument(id: string) { calls.push('read'); throw new Error(`Unknown agent preset: ${id}`) },
+        async register() { calls.push('register'); return async () => {} },
+      }),
+    } as unknown as Context
+    await expect(mountAgentPreset(ctx, agent(), 'demo')).rejects.toThrow(/no default agent preset.*set a default preset/u)
+    expect(calls).toEqual([])
+  })
 })

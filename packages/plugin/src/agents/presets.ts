@@ -27,9 +27,12 @@ export interface AgentMount {
 
 type PresetRow = PresetDefinition['plugins'][number]
 
-/** The registry surface used here. */
+/**
+ * The registry surface used here. `defaultId` is `string | undefined` since DSH 0.3 (`dsh-agent-preset-registry`
+ * `types/index.d.ts`: "undefined when the deployment configures none"); 0.2 always had one.
+ */
 export interface AgentPresetRegistry {
-  readonly defaultId: string
+  readonly defaultId: string | undefined
   register(definition: PresetDefinition): Promise<() => Promise<void>>
   readDocument(id: string): Promise<{ readonly content: string }>
 }
@@ -206,12 +209,21 @@ export async function mountAgentPreset(ctx: Context, component: AgentComponent, 
   return { presetId, dispose }
 }
 
-/** The default preset's rows, the base every generated preset starts from. */
+/**
+ * The default preset's rows, the base every generated preset starts from.
+ * @throws when the profile has no default preset. An agent is its base with the persona and tools replaced, and
+ * guessing another preset (or composing from scratch) would give it tools and instructions the user never chose, so
+ * the agent is reported failed with the way out. The failure stays with the agent component: the mounter's caller
+ * records it per component, and skills, commands, hooks and the rest of the plugin mount regardless. Without this
+ * check the registry would answer `Unknown agent preset: undefined` (`readDocument` of 0.3).
+ */
 export async function baseRows(registry: AgentPresetRegistry): Promise<PresetRow[]> {
-  const document = await registry.readDocument(registry.defaultId)
+  const defaultId = registry.defaultId
+  if (defaultId === undefined) throw new Error('this DSH profile configures no default agent preset; imported agents are built on it, so set a default preset to use them')
+  const document = await registry.readDocument(defaultId)
   const rows = parseEntryRows(document.content) as PresetRow[] | undefined
   if (!Array.isArray(rows) || !rows.some(row => row.name === PERSONA)) {
-    throw new Error(`default preset "${registry.defaultId}" has no persona row to replace`)
+    throw new Error(`default preset "${defaultId}" has no persona row to replace`)
   }
   return rows
 }
