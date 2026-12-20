@@ -2,6 +2,24 @@
 
 All notable changes to Harness Forge are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.6.5 - 2026-12-20
+
+Gemini CLI extensions, the first harness contributed from outside, and fixes for DSH 0.3.0-rc.4.
+
+### Added
+
+- **Gemini CLI extensions.** A folder or repository with a `gemini-extension.json` is read as a Gemini CLI extension: its skills from `skills/<name>/SKILL.md` and its MCP servers from `mcpServers` (`command` for stdio, `httpUrl` for Streamable HTTP, `url` for SSE), with `${extensionPath}`, `${workspacePath}` and `${/}` expanded. In a server's `env` and `headers`, `$NAME` and `${NAME}` then read the environment without the variables Gemini CLI treats as sensitive, and `env` entries that change how the program loads, such as `NODE_OPTIONS`, are dropped, as in Gemini CLI. A server's `includeTools` and `excludeTools` limit the tools DSH offers from it. TOML commands, sub-agents, hooks, policies, themes, settings, tool exclusions, plan storage, migrations and context files are listed as gaps. In a repository with several manifests, `gemini-cli:<path>` in `preload` selects this one. Contributed by [Pybsama](https://github.com/Pybsama) in [#25](https://github.com/kirkchinese/harness-forge/pull/25), closing [#8](https://github.com/kirkchinese/harness-forge/issues/8).
+
+### Fixed
+
+- **`CwdChanged` hooks on DSH 0.3.** DSH 0.3 records a directory change as `workspace-root/change` and no longer writes `working-directory/change`, so `CwdChanged` hooks never ran there and the env file they write was not reset. Both are handled now; the directory a session starts in, and a host selection that keeps the local directory, are not changes.
+- **A DSH 0.3 profile without a default agent preset.** Imported agents are built on the profile's default agent preset, which DSH 0.3 allows a profile not to have. Such an agent now fails with a message saying to set one, instead of `Unknown agent preset: undefined`, and the rest of its plugin still loads.
+
+### Changed
+
+- **Hook denials say a hook made them.** A hook's denial and a `PostToolUse` block carry DSH's `HookError` identity (`HOOK_DENIED`, `HOOK_BLOCKED`), as DSH's own Claude Code hook bridge does. A permission rule's denial carries none.
+- **Tested on DSH 0.3.0-rc.4.** The end-to-end check runs on DSH 0.3.0-rc.4 instead of rc.1. In DSH 0.3 the built-in Chat preset offers only `web_search` and `web_fetch`, so tools from migrated plugins and Harness Forge's own tools are not offered there; [the compatibility guide](docs/user/compatibility.md) says so.
+
 ## 0.6.4 - 2026-12-12
 
 Harness Forge now loads on DSH 0.3 (0.3.0-alpha.1 and 0.3.0-rc.1), with one build for 0.2.2 and 0.3.
