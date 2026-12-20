@@ -99,6 +99,7 @@ export interface ScanResult {
 
 /** Detect the manifest convention at a plugin root. */
 export function detectManifest(root: string, explicitPath?: string, source?: SourceId): DetectedManifest | undefined {
+  const gemini = { path: join(root, 'gemini-extension.json'), kind: 'gemini-cli' } as const
   const defaultCandidates: Array<{ path: string; kind: ManifestKind }> = source === 'claude-code'
     ? [
         { path: join(root, '.claude-plugin', 'plugin.json'), kind: 'claude-code' },
@@ -117,12 +118,13 @@ export function detectManifest(root: string, explicitPath?: string, source?: Sou
             { path: join(root, 'opencode.jsonc'), kind: 'opencode' },
             { path: join(root, 'package.json'), kind: 'package' },
           ]
-        : [
+        : source === 'gemini-cli' ? [gemini] : [
             { path: join(root, 'plugin.json'), kind: 'agent-plugins' },
             { path: join(root, '.codex-plugin', 'plugin.json'), kind: 'codex' },
             { path: join(root, '.claude-plugin', 'plugin.json'), kind: 'claude-code' },
             { path: join(root, 'opencode.json'), kind: 'opencode' },
             { path: join(root, 'opencode.jsonc'), kind: 'opencode' },
+            ...(source === undefined ? [gemini] : []),
             { path: join(root, 'package.json'), kind: 'package' },
           ]
   const candidates: Array<{ path: string; kind: ManifestKind }> = explicitPath === undefined
@@ -131,7 +133,8 @@ export function detectManifest(root: string, explicitPath?: string, source?: Sou
         path: explicitPath,
         kind: explicitPath.includes('.claude-plugin') ? 'claude-code'
           : explicitPath.includes('.codex-plugin') ? 'codex'
-            : explicitPath.endsWith('.jsonc') ? 'opencode' : 'unknown',
+            : basename(explicitPath) === 'gemini-extension.json' ? 'gemini-cli'
+              : explicitPath.endsWith('.jsonc') ? 'opencode' : 'unknown',
       }]
   let invalid: string | undefined
   for (const candidate of candidates) {
@@ -155,7 +158,7 @@ export function detectManifest(root: string, explicitPath?: string, source?: Sou
     return { kind, path: candidate.path, data, ...(invalid !== undefined ? { invalid } : {}) }
   }
   // A Claude plugin may omit plugin.json and rely on the standard layout.
-  if (source !== 'codex' && source !== 'opencode' && looksLikeClaudeLayout(root)) {
+  if (source !== 'codex' && source !== 'opencode' && source !== 'gemini-cli' && looksLikeClaudeLayout(root)) {
     return { kind: 'claude-code', path: join(root, '.claude-plugin', 'plugin.json'), data: {}, ...(invalid !== undefined ? { invalid } : {}) }
   }
   return invalid === undefined ? undefined : { kind: 'unknown', path: invalid, data: {}, invalid }
@@ -788,22 +791,46 @@ export function undeclaredHandlerOptions(
 // ---------------------------------------------------------------------------
 
 /**
- * LSP servers, app connectors, `bin/` executables and install-time user
- * config have no DSH mapping yet. They become `other` components so the gap
+ * Unmapped file and manifest rules, LSP servers, app connectors, `bin/`
+ * executables and user config become `other` components so the gap
  * is visible instead of the plugin looking smaller than it is. Each is read
  * only for a dialect whose contract has it.
  */
 function addUnmapped(reader: LayoutReader, manifest: Record<string, unknown>, push: (component: ForeignComponent) => void): void {
   const { root, plugin, contract } = reader
   const add = (originalKind: string, name: string, description: string, path?: string): void => {
+    const label = name.length === 0 ? originalKind : `${originalKind}-${name}`
     push({
-      id: childId(plugin, 'other', `${originalKind}-${name}`),
+      id: childId(plugin, 'other', label),
       kind: 'other',
       originalKind,
-      name: `${originalKind}-${name}`,
+      name: label,
       description,
       ...(path !== undefined ? { path } : {}),
     })
+  }
+  for (const rule of contract.unmapped ?? []) {
+    if ('key' in rule) {
+      const value = manifest[rule.key]
+      if (value !== undefined && !(Array.isArray(value) && value.length === 0)) {
+        add(rule.kind, '', rule.reason, reader.manifestFile)
+      }
+      continue
+    }
+    if ('directory' in rule) {
+      const directory = join(root, rule.directory)
+      const used = new Set<string>()
+      for (const file of walkFiles(directory, name => name.endsWith(rule.suffix), rule.recursive === true ? Infinity : 0)) {
+        const name = uniqueName(toPosix(relative(directory, file)).slice(0, -rule.suffix.length), used)
+        used.add(name)
+        add(rule.kind, name, rule.reason, toPosix(relative(root, file)))
+      }
+    } else if (rule.override !== undefined && manifest[rule.override] !== undefined) {
+      const [file] = declaredPaths(reader, rule.override, manifest[rule.override])
+      add(rule.kind, '', rule.reason, file === undefined ? reader.manifestFile : toPosix(relative(root, file)))
+    } else if (isFile(join(root, rule.file))) {
+      add(rule.kind, '', rule.reason, rule.file)
+    }
   }
   const lsp = contract.parts.lspServers
   if (lsp !== undefined) {
@@ -871,6 +898,10 @@ function readNamedMaps(reader: LayoutReader, rule: LayoutRule, label: string): M
     for (const location of rule.defaults) if (isFile(join(root, location))) takeFile(join(root, location))
   }
   if (declared === undefined) return entries
+  if (rule.shapes.length === 1 && rule.shapes[0] === 'inline' && !isPlainObject(declared.value)) {
+    warn('mcp-invalid', `${declared.key} must be a map of servers in ${reader.manifestFile}`)
+    return entries
+  }
   const inline = reader.manifestFile.length > 0 ? reader.manifestFile : 'plugin.json'
   const declaredIn = `${inline}#${declared.key}`
   const files: string[] = []
@@ -909,11 +940,11 @@ function addMcp(reader: LayoutReader, codex: boolean, push: (component: McpCompo
   // Names differ, but two may register as the same (`cua_repl`, `cua-repl`): the later one gets a suffix.
   const seen = new Set<string>()
   for (const [name, entry] of readNamedMaps(reader, rule, 'mcpServers')) {
-    const raw = entry.raw
-    if (!isPlainObject(raw)) {
+    if (!isPlainObject(entry.raw)) {
       warn('mcp-invalid', `MCP server "${name}" is not an object`)
       continue
     }
+    const raw = reader.contract.id === 'gemini-cli' ? geminiMcpServer(entry.raw) : entry.raw
     const serverName = uniqueName(name, seen, `${plugin}:${entry.path}:${name}`)
     seen.add(serverName)
     const id = childId(plugin, 'mcp', serverName)
@@ -935,6 +966,7 @@ function addMcp(reader: LayoutReader, codex: boolean, push: (component: McpCompo
     const env = stringRecord(raw['env'])
     const headers = stringRecord(raw['headers'])
     const cwd = stringField(raw, 'cwd')
+    const tools = reader.contract.id === 'gemini-cli' ? geminiToolLists(raw) : {}
     push({
       id,
       kind: 'mcp',
@@ -950,9 +982,30 @@ function addMcp(reader: LayoutReader, codex: boolean, push: (component: McpCompo
       ...(cwd !== undefined ? { cwd } : {}),
       ...(url !== undefined ? { url } : {}),
       ...(headers !== undefined ? { headers } : {}),
+      ...tools,
       ...(notStarted !== undefined ? { notStarted } : {}),
     })
   }
+}
+
+/**
+ * A Gemini CLI server's `includeTools` and `excludeTools`, as the allowlist and denylist Harness Forge applies to every
+ * server: "only the tools listed here will be available from this server", and "`excludeTools` takes precedence over
+ * `includeTools`" (https://geminicli.com/docs/tools/mcp-server/#configuration-properties). An `includeTools` entry may
+ * name a tool with arguments, `name(…)`, which Gemini CLI matches by the name (`isEnabled`, packages/core/src/tools/mcp-client.ts).
+ */
+function geminiToolLists(server: Record<string, unknown>): Pick<McpComponent, 'enabledTools' | 'disabledTools'> {
+  const names = (value: unknown): string[] | undefined => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined
+  const include = names(server['includeTools'])?.map(tool => tool.replace(/\(.*$/su, ''))
+  const exclude = names(server['excludeTools']) ?? []
+  return { ...(include !== undefined ? { enabledTools: include } : {}), ...(exclude.length > 0 ? { disabledTools: exclude } : {}) }
+}
+
+/** Gemini CLI uses `httpUrl` for Streamable HTTP and `url` for SSE: https://geminicli.com/docs/tools/mcp-server/ */
+function geminiMcpServer(server: Record<string, unknown>): Record<string, unknown> {
+  if ('httpUrl' in server) return { ...server, type: 'streamable-http', url: server['httpUrl'] }
+  if ('url' in server) return { ...server, type: 'sse' }
+  return server
 }
 
 /** A `${user_config.KEY}` reference. */

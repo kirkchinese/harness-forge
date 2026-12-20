@@ -283,6 +283,10 @@ export interface VariableContract {
   readonly provides?: readonly string[]
   /** Any other `${VAR}` and `${VAR:-default}` reads the environment; otherwise it stays as written. */
   readonly environment?: boolean
+  /** Gemini CLI: https://geminicli.com/docs/extensions/reference/#variables */
+  readonly pathSeparator?: boolean
+  /** Fields that then read `$NAME` and `${NAME}` from the environment, sensitive variables redacted (Gemini CLI's `env` and `headers`). */
+  readonly redactedEnvironmentIn?: readonly string[]
 }
 
 /** Harness → part kind → contract: the runtime table (`PLUGIN_ENVIRONMENT`) of the build being checked. */
@@ -305,7 +309,7 @@ export const DOCUMENTED_VARIABLES: VariableTable = (() => {
 
 /** The table's harness for a scan source: Agent Skills and community dialects run with Claude Code's (`environmentDialect`). */
 export function environmentOf(source: string): string {
-  return source === 'codex' || source === 'agent-plugins' || source === 'opencode' ? source : 'claude-code'
+  return source === 'codex' || source === 'agent-plugins' || source === 'opencode' || source === 'gemini-cli' ? source : 'claude-code'
 }
 
 /** A contract of the table; a kind the harness lacks runs with Claude Code's, as `partContract` reads it. */
@@ -319,10 +323,10 @@ export interface VariableRef {
   readonly fallback: boolean
 }
 
-/** The `${NAME}`, `${NAME:-default}` and `${user_config.KEY}` references in a text. */
+/** The `${NAME}`, `${NAME:-default}`, `${user_config.KEY}` and `${/}` references in a text. */
 export function variableRefs(text: string): VariableRef[] {
   const out: VariableRef[] = []
-  for (const match of text.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_.]*)(:-[^}]*)?\}/gu)) out.push({ name: match[1] ?? '', fallback: match[2] !== undefined })
+  for (const match of text.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_.]*|\/)(:-[^}]*)?\}/gu)) out.push({ name: match[1] ?? '', fallback: match[2] !== undefined })
   return out
 }
 
@@ -364,6 +368,7 @@ export function unknownVariables(texts: readonly PartText[], source: string, tab
     const contract = contractOf(table, source, text.kind)
     if (contract === undefined) continue
     for (const ref of variableRefs(text.text)) {
+      if (ref.name === '/' && contract.pathSeparator !== true) continue
       const reference = `\${${ref.name}}`
       if (ref.name.startsWith('user_config.')) {
         if (own !== 'claude-code' && own !== 'agent-plugins') continue
@@ -376,14 +381,14 @@ export function unknownVariables(texts: readonly PartText[], source: string, tab
         note(`field:${text.field}:${ref.name}`, 'field-not-expanded', 'info', text.file, `${reference} in ${text.kind} ${text.field}, a field ${own} does not expand`)
         continue
       }
-      if (contract.resolves.includes(ref.name) || contract.provides?.includes(ref.name) === true) {
+      if (ref.name === '/' || contract.resolves.includes(ref.name) || contract.provides?.includes(ref.name) === true) {
         if (expand(reference, text.kind) === reference) note(`literal:${ref.name}`, 'forge-leaves-literal', 'fail', text.file, `${reference} in ${text.kind} ${text.field} is resolved by ${own}, left as written by Forge`)
         continue
       }
       const owners = Object.keys(table).filter(other => other !== own && table[other]?.[text.kind]?.resolves.includes(ref.name) === true)
       if (owners.length > 0) {
         note(`other:${ref.name}`, 'other-dialect', 'fail', text.file, `${reference} is resolved by ${owners.join(', ')} ${text.kind} parts, not ${own}'s`)
-      } else if (contract.environment !== true) {
+      } else if (contract.environment !== true && contract.redactedEnvironmentIn?.includes(text.field) !== true) {
         note(`kept:${ref.name}`, 'kept-literal', 'info', text.file, `${reference} is kept as written: ${own} ${text.kind} reads no environment`)
       } else {
         note(`env:${ref.name}`, 'env', 'info', text.file, `${reference}${ref.fallback ? ' (with a default)' : ''} is read from the environment`)

@@ -157,6 +157,20 @@ describe('unknown-variable', () => {
     expect(environmentOf('agent-skills')).toBe('claude-code')
   })
 
+  it('checks Gemini CLI paths against their own contract in a mixed repository', () => {
+    const table = { ...DOCUMENTED_VARIABLES, 'gemini-cli': { 'mcp-stdio': { fields: ['args'], resolves: ['extensionPath', 'workspacePath'], pathSeparator: true } } }
+    const texts = [{ part: 'p:mcp:a', kind: 'mcp-stdio' as const, field: 'args', text: '${extensionPath}${/}server.js ${workspacePath}' }]
+    expect(unknownVariables(texts, 'gemini-cli', table, {}, () => '/resolved')).toEqual([])
+    expect(unknownVariables(texts, 'gemini-cli', table, {}, text => text).map(draft => draft.kind)).toEqual(Array(3).fill('forge-leaves-literal'))
+  })
+
+  it('reads ${NAME} in a Gemini CLI server\'s env from the environment, and keeps it as written in its args', () => {
+    const table = { ...DOCUMENTED_VARIABLES, 'gemini-cli': { 'mcp-stdio': { fields: ['args', 'env'], resolves: ['extensionPath', 'workspacePath'], pathSeparator: true, redactedEnvironmentIn: ['env'] } } }
+    const kinds = (field: string): string[] => unknownVariables([{ part: 'p:mcp:a', kind: 'mcp-stdio' as const, field, text: '${HOME}' }], 'gemini-cli', table, {}, text => text).map(draft => draft.kind)
+    expect(kinds('env')).toEqual(['env'])
+    expect(kinds('args')).toEqual(['kept-literal'])
+  })
+
   it('reports a variable the harness resolves that Forge leaves as written', () => {
     const drafts = unknownVariables([{ part: 'p:mcp:a', kind: 'mcp-stdio', field: 'args', text: '${CLAUDE_PROJECT_DIR}' }], 'claude-code', DOCUMENTED_VARIABLES, {}, text => text)
     expect(drafts.map(draft => draft.kind)).toEqual(['forge-leaves-literal'])

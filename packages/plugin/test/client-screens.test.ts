@@ -10,7 +10,7 @@ import { GapsScreen, TaskPanel } from '../src/client/gaps.js'
 import { MigratedScreen, TrustBanners } from '../src/client/migrated.js'
 import { BackButton, MoreMenu } from '../src/client/index.js'
 import { ContextCards, SessionRow, sessionRowState, type ContextStatus } from '../src/client/secondary.js'
-import { newlyMigrated, sessionStartNote, type Harness, type Item, type Key, type Part, type TFn } from '../src/client/shared.js'
+import { harnessName, newlyMigrated, Reasons, sessionStartNote, type Harness, type Item, type Key, type Part, type TFn } from '../src/client/shared.js'
 import english from '../src/client/locale/en.json' with { type: 'json' }
 import chinese from '../src/client/locale/zh.json' with { type: 'json' }
 
@@ -41,6 +41,15 @@ function render(node: ReactNode, home: string | null = HOME): string {
 }
 
 const noop = async (): Promise<void> => undefined
+
+describe('Gemini CLI extension gaps', () => {
+  it('names the harness and explains why Gemini components need a port in both languages', () => {
+    expect(harnessName('gemini-cli')).toBe('Gemini CLI')
+    const command = part({ kind: 'other', name: 'demo', state: 'needs-port', reasons: [{ code: 'not-mapped', detail: 'gemini-command' }] })
+    expect(render(createElement(Reasons, { part: command, t }))).toContain('Gemini CLI TOML commands')
+    expect(render(createElement(Reasons, { part: command, t: tIn(chinese) }))).toContain('Gemini CLI 的 TOML 命令')
+  })
+})
 
 describe('paths on the page', () => {
   it('shows a discovered plugin\'s folder as ~/…, and the full path where there is no home to fold', () => {

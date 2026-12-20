@@ -253,6 +253,7 @@ function dialectsOf(root, harnesses) {
   const portable = core.detectManifest(root, join(root, 'plugin.json'))
   if (portable?.kind === 'agent-plugins') out.add('agent-plugins')
   if (existsSync(join(root, 'opencode.json')) || existsSync(join(root, 'opencode.jsonc'))) out.add('opencode')
+  if (core.dialectOf('gemini-cli') !== undefined && existsSync(join(root, 'gemini-extension.json'))) out.add('gemini-cli')
   return [...out]
 }
 

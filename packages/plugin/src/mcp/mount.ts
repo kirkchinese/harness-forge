@@ -13,12 +13,13 @@ import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ForeignPlugin, McpComponent } from '@kirkchinese/harness-forge-core'
 import { contentPath, LEADS_TO_SHARE, shortHash, stripAround } from '@kirkchinese/harness-forge-core'
-import { ensureDataFor, environmentDialect, expandField, exportedEnvironment, partContract, type EnvironmentDialect, type PartField, type PartPlaces } from '../shared/plugin-environment.js'
+import { ensureDataFor, environmentDialect, expandField, exportedEnvironment, partContract, type EnvironmentDialect, type PartContract, type PartField, type PartPlaces } from '../shared/plugin-environment.js'
 import type { McpAuthStore } from './auth.js'
 import { RemoteMcp, type RemoteMcpState } from './remote.js'
 import { composedCatalog, mountInCatalog } from './catalog.js'
 import { DEFAULT_TOOL_CALL_TIMEOUT_MS } from './policy.js'
 import { preflight, startProbes, type StartProbes } from './startup.js'
+import { expandGeminiEnvironment, geminiLoaderVariable, redactedEnvironment } from '../shared/gemini-environment.js'
 import { messageOf } from '../shared/util.js'
 import { effectiveValues, userConfigOptions } from '../shared/user-config.js'
 
@@ -139,15 +140,29 @@ export function expandVariables(value: string, vars: McpVariables, env: NodeJS.P
   return expandField(value, partContract(vars.dialect ?? 'claude-code', kind), placesOf(vars), { ...(vars.env !== undefined ? { settings: vars.env } : {}), env })
 }
 
+/**
+ * One field's expansion for a server: its harness's variables (`expandVariables`), then, in the fields where Gemini CLI
+ * reads the environment, `$NAME` from it with sensitive variables redacted (`gemini-environment.ts`).
+ */
+function fieldExpander(contract: PartContract, vars: McpVariables, kind: 'mcp-stdio' | 'mcp-remote'): (field: PartField, value: string) => string {
+  const environment = contract.redactedEnvironmentIn !== undefined ? redactedEnvironment(process.env) : undefined
+  return (field, value) => {
+    const own = contract.fields.includes(field) ? expandVariables(value, vars, process.env, kind) : value
+    return environment !== undefined && contract.redactedEnvironmentIn?.includes(field) === true ? expandGeminiEnvironment(own, environment) : own
+  }
+}
+
 /** Build the official mcp-client config for one component. */
 export function mcpClientConfig(component: McpComponent, serverName: string, vars: McpVariables): Record<string, unknown> {
   const dialect = vars.dialect ?? 'claude-code'
   if (component.transport === 'stdio') {
     const contract = partContract(dialect, 'mcp-stdio')
-    const expand = (field: PartField, value: string): string => contract.fields.includes(field) ? expandVariables(value, vars) : value
+    const expand = fieldExpander(contract, vars, 'mcp-stdio')
     if (component.command === undefined) throw new Error(`MCP server "${component.name}" has no command`)
-    const env = Object.fromEntries(Object.entries(component.env ?? {}).map(([key, value]) => [key, expand('env', value)]))
-    const missing = missingVariables(component, env, vars)
+    const configured = Object.entries(component.env ?? {}).filter(([key]) => contract.dropsLoaderVariables !== true || !geminiLoaderVariable(key))
+    const env = Object.fromEntries(configured.map(([key, value]) => [key, expand('env', value)]))
+    // Gemini CLI starts a server whatever its `env` expands to, and a redacted variable stays empty whatever is set.
+    const missing = contract.redactedEnvironmentIn !== undefined ? [] : missingVariables(component, env, vars)
     if (missing.length > 0) {
       throw new Error(`MCP server "${component.name}" needs ${missing.join(', ')}, which DSH does not provide; set ${missing.length > 1 ? 'them' : 'it'} in the environment DSH starts in`)
     }
@@ -188,8 +203,7 @@ export function remoteServerUrl(component: Pick<McpComponent, 'url' | 'headers'>
 
 /** A remote server's `url` and `headers`, expanded where its harness expands them. */
 function remoteFields(component: Pick<McpComponent, 'url' | 'headers'>, vars: McpVariables): { url: string; headers: Record<string, string> } {
-  const contract = partContract(vars.dialect ?? 'claude-code', 'mcp-remote')
-  const expand = (field: PartField, value: string): string => contract.fields.includes(field) ? expandVariables(value, vars, process.env, 'mcp-remote') : value
+  const expand = fieldExpander(partContract(vars.dialect ?? 'claude-code', 'mcp-remote'), vars, 'mcp-remote')
   return {
     url: expand('url', component.url ?? ''),
     headers: Object.fromEntries(Object.entries(component.headers ?? {}).map(([key, value]) => [key, expand('headers', value)])),
