@@ -9,7 +9,7 @@
     },
     "gemini-hidden": {
       "command": "node",
-      "args": ["${extensionPath}${/}mcp${/}server.mjs"],
+      "args": ["${extensionPath}${/}mcp${/}server.mjs", "hidden"],
       "excludeTools": ["echo"]
     }
   }

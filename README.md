@@ -47,6 +47,7 @@ Most plugin authors write for one harness. Harness Forge is a [DeepSeek Harness]
 - **Claude Code** fully: plugins, marketplaces, your `~/.claude` and a project's `.claude/`.
 - **Straight from the internet**: paste a Claude Code or Codex marketplace (`owner/repo`, a git URL or a `marketplace.json` URL), a single plugin repository, or an OpenCode npm package, then confirm and install. You don't need the original harness. Anthropic's and OpenAI's marketplaces are listed ready to open.
 - **Codex** and **OpenCode**: plugins, your `~/.codex`, OpenCode projects and code plugins.
+- **Gemini CLI** extensions: the skills and MCP servers of a `gemini-extension.json`. Add `~/.gemini/extensions`, or one extension's folder, to the plugin folders; its other parts are listed with the reason.
 - **Any harness that uses the common formats**: `SKILL.md` skills, MCP JSON, `AGENTS.md`. Add a folder of skills (with an optional `.mcp.json`) to the plugin folders and it is read as one plugin; Gemini CLI's `~/.gemini/skills` is listed by default. DSH already loads `~/.agents/skills` itself.
 
 It converts at run time through DSH's public extension points. Your original installation stays as it is, and Harness Forge never changes your DSH profile's configuration. Parts DSH has no equivalent for are listed with the reason, and **Fill with AI** can write an adapter for them.
@@ -155,7 +156,7 @@ A plugin written for one agent harness should work in DSH as it is, with nothing
 1. **Write once, use in DSH.** Plugins for Claude Code, Codex, OpenCode and the common formats run in DSH unchanged. *Today: all four are supported, and a part DSH has no equivalent for is listed with the reason.*
 2. **Compatibility you can check.** Each harness's plugin contract is written down as data, with the documentation it comes from, and every plugin of the marketplaces Harness Forge lists is read against it every week, with the results published as a compatibility report. *Today: the check reads about 2,700 plugins each week; its report is a CI artifact for now.*
 3. **Gaps filled together.** Adapters that **Fill with AI** writes for what DSH lacks, such as status lines, are shared and reused, growing into a library anyone can install. *Today: adapters are written and installed locally; sharing them comes next.*
-4. **More harnesses.** Plugins for Gemini CLI, Cursor, GitHub Copilot and Kimi Code, whose manifests real plugins already ship. *Today: not started, and a good place to begin.*
+4. **More harnesses.** Plugins for Gemini CLI, Cursor, GitHub Copilot and Kimi Code, whose manifests real plugins already ship. *Today: Gemini CLI extensions' skills and MCP servers are read; the others are a good place to begin.*
 
 Help with any of these is welcome: see [Contributing](#contributing) and the issues labelled [help wanted](https://github.com/kirkchinese/harness-forge/labels/help%20wanted).
 

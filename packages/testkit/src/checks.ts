@@ -283,7 +283,8 @@ export const checks: readonly Check[] = [
       assert(readFileSync(join(cwd, 'gemini-echo.jsonl'), 'utf8').includes('ping'), 'the server did not log in the workspace')
       // `excludeTools` keeps a tool from running, whether or not the server's route lists it.
       const [hidden] = toolResults(session.events, 'mcp__gemini-hidden__echo')
-      assert(hidden?.ok !== true && !(hidden?.text ?? '').includes('MCP-ECHO:'), `a tool the extension excludes ran: ${hidden?.text ?? 'no call'}`)
+      assert(hidden !== undefined, 'the call to a tool the extension excludes has no result')
+      assert(hidden.ok !== true && !hidden.text.includes('MCP-ECHO:'), `a tool the extension excludes ran: ${hidden.text}`)
       return 'Gemini CLI extension detected, skill loaded, MCP paths resolved and an excluded tool refused'
     },
   },

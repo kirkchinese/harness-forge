@@ -47,6 +47,7 @@
 - **Claude Code**（完整支持）：插件、插件市场、你的 `~/.claude` 和项目里的 `.claude/`；
 - **直接从网络获取**：粘贴 Claude Code 或 Codex 的插件市场（`owner/repo`、git 地址或 `marketplace.json` 网址）、单个插件仓库或 OpenCode 的 npm 包，确认后即可安装，不需要装原来的工具。Anthropic 和 OpenAI 的插件市场已经列好，可以直接打开；
 - **Codex** 和 **OpenCode**：插件、你的 `~/.codex`、OpenCode 项目和代码插件；
+- **Gemini CLI** 扩展：读取 `gemini-extension.json` 里的技能和 MCP 服务。把 `~/.gemini/extensions` 或单个扩展的文件夹加进插件文件夹即可，其他部分会列出原因；
 - **任何使用通用格式的工具**：`SKILL.md` 技能、MCP JSON、`AGENTS.md`。把一个技能文件夹（可附带 `.mcp.json`）加进插件文件夹，它就作为一个插件读取；默认已列出 Gemini CLI 的 `~/.gemini/skills`。`~/.agents/skills` 由 DSH 自己加载。
 
 转换在运行时通过 DSH 的公开扩展点完成。原来的安装保持原样，Harness Forge 也从不修改你 DSH profile 的配置。DSH 没有对应功能的部分会列出原因，并可以用 **用 AI 补上** 写一个适配器。
@@ -155,7 +156,7 @@ Harness Forge 是一个 npm 包，包含多个插件行（row）。每一行都�
 1. **一次编写，在 DSH 里直接用。** Claude Code、Codex、OpenCode 的插件和通用格式无需改动就能在 DSH 运行。*现状：这四类都已支持；DSH 没有对应功能的部分会列出原因。*
 2. **兼容性可以验证。** 每个工具的插件约定都写成数据，并注明出自哪份文档；每周用它读一遍 Harness Forge 所列插件市场里的全部插件，结果作为兼容性报告公开发布。*现状：检查每周读取约 2,700 个插件，报告目前是 CI 的产物文件。*
 3. **缺口大家一起补。** **用 AI 补上** 为 DSH 缺少的功能（比如状态栏）写出的适配器可以分享、复用，逐步形成人人可装的适配器库。*现状：适配器在本地编写和安装，下一步是分享。*
-4. **支持更多工具。** Gemini CLI、Cursor、GitHub Copilot 和 Kimi Code 的插件，真实插件里已经带着它们的清单。*现状：尚未开始，很适合作为参与的起点。*
+4. **支持更多工具。** Gemini CLI、Cursor、GitHub Copilot 和 Kimi Code 的插件，真实插件里已经带着它们的清单。*现状：已能读取 Gemini CLI 扩展的技能和 MCP 服务；其余几个尚未开始，很适合作为参与的起点。*
 
 欢迎参与其中任何一项：见 [参与开发](#参与开发)，以及标为 [help wanted](https://github.com/kirkchinese/harness-forge/labels/help%20wanted) 的 issue。
 
