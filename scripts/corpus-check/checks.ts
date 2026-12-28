@@ -309,7 +309,7 @@ export const DOCUMENTED_VARIABLES: VariableTable = (() => {
 
 /** The table's harness for a scan source: Agent Skills and community dialects run with Claude Code's (`environmentDialect`). */
 export function environmentOf(source: string): string {
-  return source === 'codex' || source === 'agent-plugins' || source === 'opencode' || source === 'gemini-cli' ? source : 'claude-code'
+  return source === 'codex' || source === 'agent-plugins' || source === 'opencode' || source === 'gemini-cli' || source === 'cursor' || source === 'copilot-cli' || source === 'kimi-code' ? source : 'claude-code'
 }
 
 /** A contract of the table; a kind the harness lacks runs with Claude Code's, as `partContract` reads it. */

@@ -10,7 +10,7 @@ import { detectDialect, dialectIds } from '@kirkchinese/harness-forge-core'
 import type { HarnessForge } from '../forge/service.js'
 import { Workbench } from './workbench.js'
 import { dshService } from '../dsh/host.js'
-import { forgeVerifyDeps, verifyPort } from '../porting/verify-port.js'
+import { forgeVerifyDeps, verifyCapability, verifyPort } from '../porting/verify-port.js'
 import { VERIFY_TOOL } from '../porting/prompt.js'
 import { plainJson } from '../shared/plain-json.js'
 
@@ -73,7 +73,7 @@ export function registerModelTools(ctx: Context, forge: HarnessForge): () => voi
     }),
     register({
       name: 'harness_discover',
-      description: 'Discover plugin roots under the configured Claude, Codex and OpenCode directories.',
+      description: 'Discover the plugins and settings of other coding agents (Claude Code, Codex, OpenCode, Gemini CLI, Cursor, …) on this computer.',
       parameters: inputSchema({}),
       output: textOutput(),
       execute: async () => workbench.discover(),
@@ -139,16 +139,20 @@ export function registerModelTools(ctx: Context, forge: HarnessForge): () => voi
     }),
     register({
       name: VERIFY_TOOL,
-      description: 'Check that an installed adapter now covers a plugin part Harness Forge could not run: an installed package declares it in package.json "harnessForge.ports", its DSH bundle is enabled, and its plugins started without a fault. Answers { covered, checks[] } and records the result in Harness Forge\'s Gaps screen. Call it after installing an adapter, before reporting the port done; when covered is false, fix what the failing check says and call it again.',
+      description: 'Check that an installed adapter now covers a plugin part Harness Forge could not run, or provides a capability plugins need: an installed package declares it in package.json ("harnessForge.ports" for a part, "harnessForge.provides" for a capability), its DSH bundle is enabled, its plugins started without a fault, and a capability\'s contract check passes against the running DSH. Pass pluginId and componentId for a part, or capability alone, as the porting brief says. Answers { covered, checks[] } and records the result in Harness Forge\'s Gaps screen. Call it after installing an adapter, before reporting the port done; when covered is false, fix what the failing check says and call it again.',
       parameters: inputSchema({
         pluginId: { type: 'string', description: 'The original plugin\'s id, as the porting brief gives it (e.g. claude-code:claude-hud)' },
         componentId: { type: 'string', description: 'The part\'s component id, as the porting brief gives it' },
-      }, ['pluginId', 'componentId']),
+        capability: { type: 'string', description: 'The capability the adapter provides, as the porting brief gives it (e.g. browser-control); instead of pluginId and componentId' },
+      }),
       output: textOutput(),
       execute: async (args: unknown, exec: unknown) => {
-        const input = args as { pluginId?: unknown; componentId?: unknown }
+        const input = args as { pluginId?: unknown; componentId?: unknown; capability?: unknown }
         const sessionId = (exec as { agent?: { session?: { header?: { id?: string } } } } | undefined)?.agent?.session?.header?.id
-        return verifyPort(forgeVerifyDeps(forge, workbench), String(input.pluginId ?? ''), String(input.componentId ?? ''), sessionId)
+        const deps = forgeVerifyDeps(forge, workbench)
+        if (typeof input.capability === 'string' && input.capability.length > 0) return verifyCapability(deps, input.capability, sessionId)
+        if (typeof input.pluginId !== 'string' || typeof input.componentId !== 'string') throw new Error('pass pluginId and componentId for a part, or capability for a capability, as the porting brief gives them')
+        return verifyPort(deps, input.pluginId, input.componentId, sessionId)
       },
     }),
   ]

@@ -7,7 +7,7 @@
 import { cpSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { checks } from './checks.ts'
-import { createProfile, createSandbox, killAll, packAll } from './dsh.ts'
+import { createProfile, createSandbox, installPublished, killAll, packAll } from './dsh.ts'
 import { renderTable, type Outcome } from './helpers.ts'
 
 const filter = process.argv[2]
@@ -23,8 +23,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 const outcomes: Outcome[] = []
 try {
   console.log(`DSH ${sandbox.dshVersion}; sandbox ${sandbox.root}`)
-  const tarballs = await packAll(sandbox)
-  await createProfile(sandbox, tarballs)
+  // `E2E_FORGE=@kirkchinese/harness-forge@0.6.5` runs the checks against a published release instead of this build.
+  const published = process.env['E2E_FORGE']
+  if (published === undefined) await createProfile(sandbox, await packAll(sandbox))
+  else await installPublished(sandbox, published)
   for (const check of checks.filter(item => filter === undefined || item.name.includes(filter))) {
     const started = Date.now()
     try {

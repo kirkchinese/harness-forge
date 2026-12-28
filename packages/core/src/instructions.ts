@@ -28,6 +28,15 @@
  * skipped as well. Files the user wrote themselves (`~/.claude/CLAUDE.md`, `~/.codex`) may
  * import from anywhere.
  *
+ * Text other harnesses add to every session (`added`: a migrated Gemini CLI extension's `GEMINI.md`, a Kimi Code
+ * plugin's `systemPrompt`, a person's own `~/.gemini/GEMINI.md`, …) is read the same way, after Codex's global file
+ * and before Claude Code's files: it applies to every project, so it is broader than a project's files. Its imports
+ * stay inside the plugin's folder; a person's own file may import from anywhere.
+ *
+ * The same text is added once: a file whose text (line endings made one, outer blanks trimmed, as DSH compares its
+ * own) equals a file read before it, or one DSH loads itself (`hostLoads` in its project root's directories down to
+ * the working directory, and `alreadyIn`), is left out and listed in `duplicates`.
+ *
  * Each file is opened once, and what is checked is what is read: the
  * containment check uses the opened file's own real path (see `openFile`),
  * and the content comes from that descriptor. Reading runs for every
@@ -43,6 +52,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { claudeExternalImportsApproved, workspaceRootOf } from './trust.js'
 import { linksReachNewShare, reachesNewShare } from './paths.js'
 import { stripTrailing } from './text.js'
+import { stripFrontmatter } from './dialects/instructions-part.js'
 
 /** How deep `@path` imports nest (Claude Code's limit). */
 export const MAX_IMPORT_DEPTH = 5
@@ -77,7 +87,31 @@ export const INSTRUCTION_PATHS_TRIED = 256
  */
 export const INSTRUCTION_SKIPS_LISTED = 32
 
-export type InstructionKind = 'user' | 'codex' | 'project' | 'local' | 'import'
+export type InstructionKind = 'user' | 'codex' | 'project' | 'local' | 'import' | 'added'
+
+/**
+ * Text a migrated plugin or a person's own settings of another harness add to every session's system prompt (see
+ * `InstructionsComponent`), as the context row passes it.
+ */
+export interface AddedInstructions {
+  /** The part it is (a component id), to tell what each part adds. */
+  readonly partId: string
+  /** What the heading says it is: "Gemini CLI context of the plugin conductor". */
+  readonly label: string
+  readonly file?: string
+  /** Inline text, added before the file's; `textPath` says where it is declared. */
+  readonly text?: string
+  readonly textPath?: string
+  /** Follow the file's `@path` imports. */
+  readonly imports?: boolean
+  /** The file starts with YAML frontmatter that is not part of the text. */
+  readonly frontmatter?: boolean
+  /** A text larger than this many UTF-8 bytes is left out (the harness does not add it either). */
+  readonly maxBytes?: number
+  /** The person wrote it: it and its imports may be anywhere. Otherwise both stay inside `within`. */
+  readonly trusted: boolean
+  readonly within?: string
+}
 
 /** One instruction file to add to a prompt. */
 export interface InstructionFile {
@@ -88,6 +122,10 @@ export interface InstructionFile {
   readonly bytes: number
   /** The file that imported this one. */
   readonly importedBy?: string
+  /** For text another harness adds: what the heading says it is. */
+  readonly label?: string
+  /** For text another harness adds (and its imports): the part it belongs to. */
+  readonly partId?: string
 }
 
 export interface InstructionOptions {
@@ -101,6 +139,13 @@ export interface InstructionOptions {
   readonly skipCodex?: boolean
   /** Skip Claude Code's instruction files (`CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` and their imports). */
   readonly skipClaude?: boolean
+  /** Text other harnesses add, broad to specific. */
+  readonly added?: readonly AddedInstructions[]
+  /**
+   * Files whose text the prompt has already, from elsewhere than this load: DSH's own global `AGENTS.md` files, or
+   * Codex's global file another section adds. Read only so the same text is not added twice.
+   */
+  readonly alreadyIn?: readonly string[]
 }
 
 export interface InstructionSet {
@@ -108,6 +153,10 @@ export interface InstructionSet {
   readonly files: readonly InstructionFile[]
   /** Files the host injects itself; read only for their imports. */
   readonly hostFiles: readonly { readonly path: string; readonly bytes: number }[]
+  /** The texts DSH has in the prompt itself (and `alreadyIn`), normalized (see {@link normalizedText}), with the file of each. */
+  readonly hostTexts: ReadonlyMap<string, string>
+  /** Files left out because the same text is in the prompt already: the file whose text it repeats (`sameAs`). */
+  readonly duplicates: readonly { readonly path: string; readonly partId?: string; readonly sameAs: string }[]
   /** Files that exist but were not used, with the reason: at most {@link INSTRUCTION_SKIPS_LISTED}. */
   readonly skipped: readonly { readonly path: string; readonly reason: string }[]
   /** How many more files were not used than `skipped` lists. */
@@ -127,6 +176,10 @@ interface Source {
   readonly trusted: boolean
   /** A project file must resolve inside this directory (a symbolic link may not lead out of the project). */
   readonly within?: string
+  /** Text another harness adds. */
+  readonly added?: AddedInstructions
+  /** Read only to compare: its text is in the prompt from elsewhere. */
+  readonly compareOnly?: boolean
 }
 
 function isFileAt(path: string): boolean {
@@ -292,6 +345,18 @@ export function loadInstructions(options: InstructionOptions): InstructionSet {
     const codex = [join(options.codexHome, 'AGENTS.override.md'), join(options.codexHome, 'AGENTS.md')].find(isFileAt)
     if (codex !== undefined) sources.push({ path: codex, kind: 'codex', hostLoaded: false, imports: false, trusted: true })
   }
+  for (const added of options.added ?? []) {
+    sources.push({ path: added.file ?? '', kind: 'added', hostLoaded: false, imports: added.imports === true, trusted: added.trusted, ...(added.within !== undefined ? { within: realPath(added.within) } : {}), added })
+  }
+  // What DSH loads itself, read last only to compare: Claude Code's own names are read above when they are read at all.
+  const compared: Source[] = []
+  for (const directory of directories.filter(item => within(hostRoot, item))) {
+    for (const name of hostNames) {
+      if (options.skipClaude !== true && (name === 'CLAUDE.md' || name === 'CLAUDE.local.md')) continue
+      compared.push({ path: join(directory, name), kind: 'project', hostLoaded: true, imports: false, trusted: false, within: workspace, compareOnly: true })
+    }
+  }
+  for (const path of options.alreadyIn ?? []) compared.push({ path, kind: 'project', hostLoaded: true, imports: false, trusted: true, compareOnly: true })
   if (options.skipClaude !== true) {
     sources.push({ path: join(home, '.claude', 'CLAUDE.md'), kind: 'user', hostLoaded: false, imports: true, trusted: true })
     for (const directory of directories) {
@@ -315,8 +380,15 @@ export function loadInstructions(options: InstructionOptions): InstructionSet {
     else skippedUnlisted++
   }
   const seen = new Set<string>()
+  /** The texts DSH (or another section) has in the prompt already, by normalized text: the file each is from. */
+  const inPrompt = new Map<string, string>()
+  /** Files read, by identity, so a file DSH also loads is known when its second read is skipped. */
+  const readByIdentity = new Map<string, InstructionFile>()
+  const repeats = new Set<InstructionFile>()
   const external = claudeExternalImportsApproved(workspaceRootOf(cwd), home)
-  const allowedFor = (trusted: boolean, path: string): boolean => trusted || external || within(workspace, path)
+  // A plugin's text imports from its own folder only; Claude Code's approval of external imports is for Claude Code's files.
+  const allowedFor = (source: Source, path: string): boolean => source.trusted
+    || (source.added !== undefined ? source.within !== undefined && within(source.within, path) : external || within(workspace, path))
   let tried = 0
   let read = 0
   let stopped: string | undefined
@@ -337,7 +409,7 @@ export function loadInstructions(options: InstructionOptions): InstructionSet {
   /** Whether a file at its real path may be used: a source must stay where it was found, an import inside the workspace. */
   const refusal = (real: string, source: Source, importedBy: string | undefined): string | undefined => {
     if (importedBy === undefined && source.within !== undefined && !within(source.within, real)) return 'a link to a file outside the workspace'
-    if (importedBy !== undefined && !allowedFor(source.trusted, real)) return 'an import outside the workspace'
+    if (importedBy !== undefined && !allowedFor(source, real)) return source.added !== undefined ? 'an import outside the plugin' : 'an import outside the workspace'
     return undefined
   }
 
@@ -378,7 +450,12 @@ export function loadInstructions(options: InstructionOptions): InstructionSet {
         skip(path, after)
         return
       }
-      if (seen.has(file.identity)) return
+      if (seen.has(file.identity)) {
+        // The same file DSH loads too: what was read of it is in the prompt already.
+        const earlier = source.compareOnly === true ? readByIdentity.get(file.identity) : undefined
+        if (earlier !== undefined) repeats.add(earlier)
+        return
+      }
       seen.add(file.identity)
       if (file.size > MAX_SOURCE_BYTES) {
         skip(path, 'unreadable, binary, or larger than 1 MiB')
@@ -399,9 +476,23 @@ export function loadInstructions(options: InstructionOptions): InstructionSet {
     } finally {
       closeSync(file.fd)
     }
+    if (source.added?.frontmatter === true && importedBy === undefined) content = stripFrontmatter(content)
     const bytes = Buffer.byteLength(content)
-    if (source.hostLoaded && importedBy === undefined) hostFiles.push({ path, bytes })
-    else if (content.trim().length > 0) files.push({ path, kind, content, bytes, ...(importedBy !== undefined ? { importedBy } : {}) })
+    const limit = source.added?.maxBytes
+    if (limit !== undefined && importedBy === undefined && bytes > limit) {
+      skip(path, `larger than ${String(limit)} bytes, which its harness does not add`)
+      return
+    }
+    if (source.hostLoaded && importedBy === undefined) {
+      if (source.compareOnly !== true) hostFiles.push({ path, bytes })
+      const normal = normalizedText(content)
+      if (normal.length > 0 && !inPrompt.has(normal)) inPrompt.set(normal, path)
+    } else if (content.trim().length > 0) {
+      const added = source.added === undefined ? {} : { ...(importedBy === undefined ? { label: source.added.label } : {}), partId: source.added.partId }
+      const entry: InstructionFile = { path, kind, content, bytes, ...(importedBy !== undefined ? { importedBy } : {}), ...added }
+      files.push(entry)
+      readByIdentity.set(file.identity, entry)
+    }
     if (!source.imports) return
     if (depth >= MAX_IMPORT_DEPTH) {
       if (importPaths(content).length > 0) skip(path, `imports nest deeper than ${String(MAX_IMPORT_DEPTH)} levels`)
@@ -422,9 +513,38 @@ export function loadInstructions(options: InstructionOptions): InstructionSet {
       visit(candidates, source, depth + 1, path, 'import')
     }
   }
-  for (const source of sources) visit([source.path], source, 0, undefined, source.kind)
-  return { files, hostFiles, skipped, skippedUnlisted, root, ...(stopped !== undefined ? { stopped } : {}) }
+  for (const source of [...sources, ...compared]) {
+    const added = source.added
+    if (added?.text !== undefined && stopped === undefined) {
+      const bytes = Buffer.byteLength(added.text)
+      if (added.maxBytes !== undefined && bytes > added.maxBytes) skip(added.textPath ?? added.label, `larger than ${String(added.maxBytes)} bytes, which its harness does not add`)
+      else if (added.text.trim().length > 0) files.push({ path: added.textPath ?? added.label, kind: 'added', content: added.text, bytes, label: added.label, partId: added.partId })
+    }
+    if (source.path.length > 0) visit([source.path], source, 0, undefined, source.kind)
+  }
+  // The same text once: the first file that has it, unless DSH has it already.
+  const duplicates: { path: string; partId?: string; sameAs: string }[] = []
+  const texts = new Map(inPrompt)
+  const kept: InstructionFile[] = []
+  const hostPaths = new Map(compared.map(source => [source.path, source.path]))
+  for (const file of files) {
+    const normal = normalizedText(file.content)
+    const sameAs = repeats.has(file) ? hostPaths.get(file.path) ?? file.path : texts.get(normal)
+    if (sameAs !== undefined) {
+      duplicates.push({ path: file.path, ...(file.partId !== undefined ? { partId: file.partId } : {}), sameAs })
+      continue
+    }
+    texts.set(normal, file.path)
+    kept.push(file)
+  }
+  return { files: kept, hostFiles, hostTexts: inPrompt, duplicates, skipped, skippedUnlisted, root, ...(stopped !== undefined ? { stopped } : {}) }
 }
+
+/** A text as DSH compares instruction files: line endings made one, outer blanks trimmed. */
+export function normalizedText(text: string): string {
+  return text.replace(/\r\n?/gu, '\n').trim()
+}
+
 
 const DESCRIPTIONS: Record<InstructionKind, string> = {
   user: "user's private global instructions for all projects",
@@ -432,6 +552,7 @@ const DESCRIPTIONS: Record<InstructionKind, string> = {
   project: 'project instructions, checked into the codebase',
   local: "user's private project instructions, not checked in",
   import: 'imported instructions',
+  added: 'instructions another harness adds to every session',
 }
 
 export interface RenderedInstructions {
@@ -458,7 +579,7 @@ function cut(text: string, bytes: number): string {
 export function renderInstructions(files: readonly InstructionFile[], maxBytes = DEFAULT_INSTRUCTION_BYTES, stopped?: string): RenderedInstructions {
   if (files.length === 0) return { text: stopped === undefined ? '' : `[${stopped}]`, included: [], omitted: [], truncated: [] }
   const block = (file: InstructionFile, content: string): string => {
-    const label = file.kind === 'import' ? `imported by ${file.importedBy ?? 'an instruction file'}` : DESCRIPTIONS[file.kind]
+    const label = file.kind === 'import' ? `imported by ${file.importedBy ?? 'an instruction file'}` : file.kind === 'added' ? file.label ?? DESCRIPTIONS.added : DESCRIPTIONS[file.kind]
     return `Contents of ${file.path} (${label}):\n\n${content.trim()}`
   }
   const size = (text: string): number => Buffer.byteLength(text)

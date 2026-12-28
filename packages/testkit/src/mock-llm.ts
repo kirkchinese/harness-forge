@@ -10,6 +10,8 @@ import type { AddressInfo } from 'node:net'
 export interface Reply {
   readonly text?: string
   readonly tools?: ReadonlyArray<{ readonly name: string; readonly input: Record<string, unknown> }>
+  /** The tokens the reply reports (Anthropic's `usage`); 1 in and 1 out when absent. */
+  readonly usage?: { readonly input?: number; readonly cacheRead?: number; readonly output?: number }
 }
 
 /** The subset of the Messages request body the checks read. */
@@ -31,7 +33,8 @@ export interface ScriptedLlm {
   close(): Promise<void>
 }
 
-export async function startScriptedLlm(policy: Policy): Promise<ScriptedLlm> {
+/** `host` is the address it listens on: loopback by default; the live matrix binds the Docker bridge so a container can reach it. */
+export async function startScriptedLlm(policy: Policy, host = '127.0.0.1'): Promise<ScriptedLlm> {
   const requests: MessagesRequest[] = []
   const server = createServer((request, response) => {
     void handle(request, response).catch((error: unknown) => {
@@ -58,10 +61,10 @@ export async function startScriptedLlm(policy: Policy): Promise<ScriptedLlm> {
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => resolve())
+    server.listen(0, host, () => resolve())
   })
   return {
-    baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+    baseURL: `http://${host}:${(server.address() as AddressInfo).port}/v1`,
     requests,
     close: () => new Promise<void>((resolve) => {
       server.close(() => resolve())
@@ -75,7 +78,7 @@ function stream(response: ServerResponse, reply: Reply): void {
   const write = (event: Record<string, unknown> & { type: string }): void => {
     response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
   }
-  write({ type: 'message_start', message: { id: `mock-${Date.now()}`, type: 'message', role: 'assistant', model: 'mock-model', content: [], usage: { input_tokens: 1, output_tokens: 0 } } })
+  write({ type: 'message_start', message: { id: `mock-${Date.now()}`, type: 'message', role: 'assistant', model: 'mock-model', content: [], usage: { input_tokens: reply.usage?.input ?? 1, cache_read_input_tokens: reply.usage?.cacheRead ?? 0, output_tokens: 0 } } })
   let index = 0
   if (reply.text !== undefined && reply.text.length > 0) {
     write({ type: 'content_block_start', index, content_block: { type: 'text', text: '' } })
@@ -89,7 +92,7 @@ function stream(response: ServerResponse, reply: Reply): void {
     write({ type: 'content_block_stop', index })
     index += 1
   }
-  write({ type: 'message_delta', delta: { stop_reason: (reply.tools?.length ?? 0) > 0 ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } })
+  write({ type: 'message_delta', delta: { stop_reason: (reply.tools?.length ?? 0) > 0 ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: reply.usage?.output ?? 1 } })
   write({ type: 'message_stop' })
   response.end()
 }

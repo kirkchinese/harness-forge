@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { scanOpenCodeProject, stripJsonc } from '../src/dialects/opencode/scan.js'
+import { childId, uniqueName } from '../src/naming.js'
 
 const temporary: string[] = []
 
@@ -57,5 +58,42 @@ describe('OpenCode scanner', () => {
     expect(servers.get('remote')).toMatchObject({ notStarted: { reason: 'unsupported', code: 'no-url' } })
     expect(servers.get('blank')).toMatchObject({ notStarted: { reason: 'unsupported', code: 'no-url' } })
     expect(servers.get('ok')).not.toHaveProperty('notStarted')
+  })
+})
+
+describe('OpenCode parts of one name', () => {
+  const skill = (root: string, folder: string): string => {
+    mkdirSync(join(root, folder, 'review'), { recursive: true })
+    writeFileSync(join(root, folder, 'review', 'SKILL.md'), '---\nname: review\ndescription: Review\n---\n\nReview.\n', 'utf8')
+    return join(root, folder, 'review', 'SKILL.md')
+  }
+
+  it('tell apart by the path inside the plugin, so a copy of the folder names them alike', () => {
+    const [one, other] = [tempRoot(), tempRoot()]
+    for (const root of [one, other]) {
+      skill(root, join('.opencode', 'skills'))
+      skill(root, join('.claude', 'skills'))
+    }
+    const names = (root: string): string[] => scanOpenCodeProject(root, { name: 'demo' }).plugin.components.filter(component => component.kind === 'skill').map(component => component.name)
+    expect(names(one)).toEqual(names(other))
+    expect(names(one)[1]).toMatch(/^review-[0-9a-f]+$/u)
+  })
+
+  it('list the ids an earlier Harness Forge gave them, which hashed the absolute path', () => {
+    const root = tempRoot()
+    skill(root, join('.opencode', 'skills'))
+    const second = skill(root, join('.claude', 'skills'))
+    const { plugin } = scanOpenCodeProject(root, { name: 'demo' })
+    const old = childId(plugin.id, 'skill', uniqueName('review', new Set(['review']), `${plugin.id}:${second}`))
+    const now = plugin.components.filter(component => component.kind === 'skill')[1]?.id
+    expect(now).toBeDefined()
+    expect(now).not.toBe(old)
+    expect(plugin.formerIds).toEqual({ [old]: now })
+  })
+
+  it('list nothing when no part of a name is repeated', () => {
+    const root = tempRoot()
+    skill(root, join('.opencode', 'skills'))
+    expect(scanOpenCodeProject(root, { name: 'demo' }).plugin.formerIds).toBeUndefined()
   })
 })

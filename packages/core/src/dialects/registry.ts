@@ -1,7 +1,8 @@
 /**
  * The dialect registry. Built in, in detection order: Claude Code, Codex,
- * OpenCode, the common formats (Agent Plugins, Agent Skills), Gemini CLI. A
- * community dialect is added with {@link registerDialect}.
+ * OpenCode, the common formats (Agent Plugins, Agent Skills), Gemini CLI,
+ * Cursor, GitHub Copilot CLI, Kimi Code. A community dialect is added with
+ * {@link registerDialect}.
  * @module @kirkchinese/harness-forge-core
  */
 import { scanPlugin } from '../manifest.js'
@@ -13,8 +14,11 @@ import { openCodeDialect } from './opencode/index.js'
 import { agentPluginsDialect } from './agent-plugins/index.js'
 import { agentSkillsDialect } from './agent-skills/index.js'
 import { geminiCliDialect } from './gemini-cli/index.js'
+import { cursorDialect } from './cursor/index.js'
+import { copilotCliDialect } from './copilot-cli/index.js'
+import { kimiCodeDialect } from './kimi-code/index.js'
 
-const registry: Dialect[] = [claudeCodeDialect, codexDialect, openCodeDialect, agentPluginsDialect, agentSkillsDialect, geminiCliDialect]
+const registry: Dialect[] = [claudeCodeDialect, codexDialect, openCodeDialect, agentPluginsDialect, agentSkillsDialect, geminiCliDialect, cursorDialect, copilotCliDialect, kimiCodeDialect]
 
 /** The source a folder no dialect claims is read as. */
 export const FALLBACK_SOURCE: SourceId = 'agent-plugins'

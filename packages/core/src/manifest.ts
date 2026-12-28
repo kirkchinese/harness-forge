@@ -6,6 +6,7 @@
  * @module @kirkchinese/harness-forge-core
  */
 import { readdirSync } from 'node:fs'
+import { parse as parseToml } from 'smol-toml'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import {
   booleanValue,
@@ -22,6 +23,7 @@ import { codexSkillPolicy } from './dialects/codex/skill-policy.js'
 import { codexMcpServer, notStartedBy } from './dialects/codex/mcp-server.js'
 import { ENTRY_RECORD_FILE, combineEntry, entryOfPluginRoot, type EntryManifest } from './marketplace.js'
 import { usesAgentMcpSchema, usesAgentPluginSchema, validateAgentMcp, validateAgentPlugin } from './schema.js'
+import { instructionsPart, type InstructionsSpec } from './dialects/instructions-part.js'
 import { HARNESS_MANIFESTS, SKILL_FILE, SKILL_PATH_IS_FILE, layoutFor, type LayoutContract, type LayoutPart, type LayoutRule } from './dialects/layout-contract.js'
 import {
   childDirectories,
@@ -48,8 +50,10 @@ import type {
   ForeignComponent,
   ForeignPlugin,
   HookComponent,
+  InstructionsComponent,
   ManifestKind,
   McpComponent,
+  OtherComponent,
   PluginWarning,
   SkillComponent,
   SourceId,
@@ -100,7 +104,8 @@ export interface ScanResult {
 /** Detect the manifest convention at a plugin root. */
 export function detectManifest(root: string, explicitPath?: string, source?: SourceId): DetectedManifest | undefined {
   const gemini = { path: join(root, 'gemini-extension.json'), kind: 'gemini-cli' } as const
-  const defaultCandidates: Array<{ path: string; kind: ManifestKind }> = source === 'claude-code'
+  const own = source === undefined ? undefined : OWN_MANIFESTS[source]
+  const defaultCandidates: Array<{ path: string; kind: ManifestKind }> = own !== undefined ? own(root) : source === 'claude-code'
     ? [
         { path: join(root, '.claude-plugin', 'plugin.json'), kind: 'claude-code' },
         { path: join(root, 'plugin.json'), kind: 'agent-plugins' },
@@ -134,7 +139,10 @@ export function detectManifest(root: string, explicitPath?: string, source?: Sou
         kind: explicitPath.includes('.claude-plugin') ? 'claude-code'
           : explicitPath.includes('.codex-plugin') ? 'codex'
             : basename(explicitPath) === 'gemini-extension.json' ? 'gemini-cli'
-              : explicitPath.endsWith('.jsonc') ? 'opencode' : 'unknown',
+              : explicitPath.includes('.cursor-plugin') ? 'cursor'
+                : toPosix(explicitPath).endsWith('.github/plugin/plugin.json') ? 'copilot-cli'
+                  : basename(explicitPath) === 'kimi.plugin.json' || explicitPath.includes('.kimi-plugin') ? 'kimi-code'
+                    : explicitPath.endsWith('.jsonc') ? 'opencode' : 'unknown',
       }]
   let invalid: string | undefined
   for (const candidate of candidates) {
@@ -158,10 +166,33 @@ export function detectManifest(root: string, explicitPath?: string, source?: Sou
     return { kind, path: candidate.path, data, ...(invalid !== undefined ? { invalid } : {}) }
   }
   // A Claude plugin may omit plugin.json and rely on the standard layout.
-  if (source !== 'codex' && source !== 'opencode' && source !== 'gemini-cli' && looksLikeClaudeLayout(root)) {
+  if (source !== 'codex' && source !== 'opencode' && source !== 'gemini-cli' && own === undefined && looksLikeClaudeLayout(root)) {
     return { kind: 'claude-code', path: join(root, '.claude-plugin', 'plugin.json'), data: {}, ...(invalid !== undefined ? { invalid } : {}) }
   }
   return invalid === undefined ? undefined : { kind: 'unknown', path: invalid, data: {}, invalid }
+}
+
+/**
+ * The manifests a dialect added after Gemini CLI looks for, in its harness's order. A root `plugin.json` with the
+ * Agent Plugins schema is an Agent Plugin to Cursor and Copilot CLI ("A root manifest targeting Agent Plugins takes
+ * precedence"); without it, Copilot CLI reads it as one of its own legacy manifests.
+ */
+const OWN_MANIFESTS: Readonly<Record<string, (root: string) => Array<{ path: string; kind: ManifestKind }>>> = {
+  cursor: root => [
+    { path: join(root, '.cursor-plugin', 'plugin.json'), kind: 'cursor' },
+    { path: join(root, 'plugin.json'), kind: 'agent-plugins' },
+  ],
+  'copilot-cli': root => [
+    ...(usesAgentPluginSchema(readJsonObject(join(root, 'plugin.json')) ?? {}) ? [{ path: join(root, 'plugin.json'), kind: 'agent-plugins' as const }] : []),
+    { path: join(root, '.plugin', 'plugin.json'), kind: 'copilot-cli' },
+    { path: join(root, 'plugin.json'), kind: 'copilot-cli' },
+    { path: join(root, '.github', 'plugin', 'plugin.json'), kind: 'copilot-cli' },
+    { path: join(root, '.claude-plugin', 'plugin.json'), kind: 'copilot-cli' },
+  ],
+  'kimi-code': root => [
+    { path: join(root, 'kimi.plugin.json'), kind: 'kimi-code' },
+    { path: join(root, '.kimi-plugin', 'plugin.json'), kind: 'kimi-code' },
+  ],
 }
 
 function classifyPortableManifest(data: Record<string, unknown>): ManifestKind {
@@ -220,7 +251,7 @@ export function scanPlugin(root: string, options: ScanOptions): ScanResult {
     manifest = merged
     manifestKind = 'codex'
   }
-  const contract = layoutFor(manifestKind, options.source, portableRoot && options.source === 'codex')
+  const contract = layoutFor(manifestKind, options.source, portableRoot && (options.source === 'codex' || options.source === 'copilot-cli'))
   // A Claude Code plugin installed from a marketplace is read with its entry, which is also manifest.
   const entry = contract.id === 'claude-code' && options.manifest === undefined
     ? options.entry === undefined ? entryOfPluginRoot(root, options.name, { forgeCopy: options.forgeCopy === true }) : options.entry ?? undefined
@@ -275,6 +306,7 @@ export function scanPlugin(root: string, options: ScanOptions): ScanResult {
     addCommands(reader, push, new Set<string>())
     addAgents(reader, push, new Set<string>())
     addHooks(reader, push)
+    addInstructions(reader, push)
     addMcp(reader, contract.id === 'codex' || contract.id === 'codex-portable', push)
     addUi(reader, manifest, manifestKind, push)
     addCode(root, id, manifest, components, push, warn)
@@ -438,8 +470,8 @@ function addSkills(reader: LayoutReader, push: (component: SkillComponent) => vo
   const rootFile = join(root, SKILL_FILE)
   // A root SKILL.md the skills folder wins over (Claude Code) is a single skill only when there is no skills/ and no
   // manifest skills key. With or without plugin.json: "The manifest is optional", and a package.json beside it is no
-  // manifest of Claude Code's.
-  if (rootSkill?.wins === 'skills-folder' && !isDirectory(join(root, 'skills')) && declared === undefined && isFile(rootFile)) {
+  // manifest of Claude Code's. A dialect with no default skills folder (Kimi Code) reads it whenever no key is set.
+  if (rootSkill?.wins === 'skills-folder' && !rule.defaults.some(location => isDirectory(join(root, location))) && declared === undefined && isFile(rootFile)) {
     bodies.push({ body: rootFile, fallback: kebabCase(basename(root)) })
   }
   // A root skill that wins: skill folders inside it are its own files, which the person is told were not read as skills.
@@ -562,17 +594,71 @@ function addCommands(reader: LayoutReader, push: (component: CommandComponent) =
     return
   }
   const { locations } = partLocations(reader, rule)
+  const gemini = reader.contract.id === 'gemini-cli'
   for (const commandsPath of locations) {
     if (isFile(commandsPath)) {
-      addCommandFile(root, plugin, commandsPath, stem(commandsPath), push, warn, used, dirname(commandsPath))
+      if (gemini) addGeminiCommandFile(root, plugin, commandsPath, fileStem(commandsPath, rule), push, warn, used)
+      else addCommandFile(root, plugin, commandsPath, fileStem(commandsPath, rule), push, warn, used, dirname(commandsPath))
     } else if (isDirectory(commandsPath)) {
-      for (const file of walkMarkdown(commandsPath)) {
+      for (const file of walkPartFiles(commandsPath, rule)) {
         const relativePath = relative(commandsPath, file).replace(/\\/gu, '/')
         const namespace = relativePath.includes('/') ? relativePath.slice(0, relativePath.lastIndexOf('/')) : undefined
-        addCommandFile(root, plugin, file, stem(file), push, warn, used, commandsPath, namespace)
+        if (gemini) addGeminiCommandFile(root, plugin, file, fileStem(file, rule), push, warn, used, namespace)
+        else addCommandFile(root, plugin, file, fileStem(file, rule), push, warn, used, commandsPath, namespace)
       }
     }
   }
+}
+
+/**
+ * A Gemini CLI TOML command (https://geminicli.com/docs/cli/custom-commands/#toml-file-format-v1): `prompt` (required)
+ * is the body, `description` the description. A file that is not valid TOML or has no `prompt` is skipped with a
+ * warning, as Gemini CLI skips it.
+ */
+function addGeminiCommandFile(
+  root: string,
+  plugin: string,
+  path: string,
+  fallbackName: string,
+  push: (component: CommandComponent) => void,
+  warn: Warn,
+  used: Set<string>,
+  namespace?: string,
+): void {
+  const local = toPosix(relative(root, path))
+  if (!isInsideRoot(root, path)) {
+    warn('path-escape', `command path escapes the plugin root: ${local}`)
+    return
+  }
+  let data: Record<string, unknown>
+  try {
+    data = parseToml(readText(path) ?? '') as Record<string, unknown>
+  } catch {
+    warn('command-unreadable', `cannot read command: ${local} is not valid TOML`, { path: local })
+    return
+  }
+  const prompt = data['prompt']
+  if (typeof prompt !== 'string') {
+    warn('command-invalid', `command ${local} has no prompt`, { path: local })
+    return
+  }
+  const target = uniqueName(namespace === undefined ? fallbackName : `${namespace.replace(/\//gu, '-')}-${fallbackName}`, used, `${plugin}:${path}`)
+  used.add(target)
+  const description = typeof data['description'] === 'string' ? data['description'] : ''
+  push({
+    id: childId(plugin, 'command', target),
+    kind: 'command',
+    name: target,
+    path: local,
+    description,
+    ...(namespace !== undefined ? { namespace } : {}),
+    // "Subdirectories are used to create namespaced commands, with the path separator (`/` or `\`) being converted to a colon".
+    invocationName: namespace === undefined ? fallbackName : `${namespace.replace(/\//gu, ':')}:${fallbackName}`,
+    syntax: 'gemini',
+    bodyPath: path,
+    body: prompt,
+    frontmatter: { ...(typeof data['description'] === 'string' ? { description } : {}) },
+  })
 }
 
 function addCommandFile(
@@ -618,20 +704,35 @@ function addCommandFile(
 // Agents
 // ---------------------------------------------------------------------------
 
-function addAgents(reader: LayoutReader, push: (component: AgentComponent) => void, used: Set<string>): void {
+/**
+ * Whether a Gemini CLI agent file defines remote sub-agents: `kind: remote`, or a list of them ("the list format is
+ * currently remote-only", https://geminicli.com/docs/core/remote-agents/). Gemini CLI reaches them over the Agent2Agent
+ * protocol; they have no prompt a DSH agent could run.
+ */
+function definesRemoteAgents(file: string, data: Readonly<Record<string, unknown>>): boolean {
+  return data['kind'] === 'remote' || /^\uFEFF?---\r?\n\s*-\s/u.test(readText(file) ?? '')
+}
+
+function addAgents(reader: LayoutReader, push: (component: AgentComponent | OtherComponent) => void, used: Set<string>): void {
   const rule = reader.contract.parts.agents
   if (rule === undefined) return
   const { root, plugin, warn } = reader
   const { locations } = partLocations(reader, rule)
   for (const agentPath of locations) {
-    const files = isDirectory(agentPath) ? walkMarkdown(agentPath) : isFile(agentPath) ? [agentPath] : []
+    const files = isDirectory(agentPath) ? walkPartFiles(agentPath, rule) : isFile(agentPath) ? [agentPath] : []
     for (const file of files) {
       const asset = readMarkdownAsset(file)
       if (asset === undefined) {
         warn('agent-unreadable', `cannot read agent: ${toPosix(relative(root, file))}`)
         continue
       }
-      const rawName = stringField(asset.data, 'name') ?? stem(file)
+      if (reader.contract.id === 'gemini-cli' && definesRemoteAgents(file, asset.data)) {
+        const label = `gemini-remote-agent-${fileStem(file, rule)}`
+        push({ id: childId(plugin, 'other', label), kind: 'other', originalKind: 'gemini-remote-agent', name: label, path: toPosix(relative(root, file)), description: 'Gemini CLI remote sub-agents speak the Agent2Agent protocol, which DSH does not' })
+        continue
+      }
+      // Copilot CLI: "the agent ID … is derived from its file name"; its `name` only labels the agent.
+      const rawName = (reader.contract.id === 'copilot-cli' || reader.contract.id === 'copilot-portable' ? undefined : stringField(asset.data, 'name')) ?? fileStem(file, rule)
       const name = uniqueName(rawName, used, `${plugin}:${file}`)
       used.add(name)
       push({
@@ -646,6 +747,59 @@ function addAgents(reader: LayoutReader, push: (component: AgentComponent) => vo
       })
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Instructions
+// ---------------------------------------------------------------------------
+
+/** Kimi Code: "Each field (the inline `systemPrompt` and the `systemPromptPath` file) is limited to 32 KB (UTF-8 bytes)". */
+const KIMI_PROMPT_BYTES = 32 * 1024
+
+/**
+ * The text a plugin adds to every session (the contract's `instructions` part): Gemini CLI's context files, a Kimi Code
+ * plugin's `systemPrompt` and `systemPromptPath` (one part, the inline text first), and Cursor's rules that always apply.
+ */
+function addInstructions(reader: LayoutReader, push: (component: InstructionsComponent) => void): void {
+  const rule = reader.contract.parts.instructions
+  if (rule === undefined) return
+  const { root, plugin, contract, manifest, manifestFile } = reader
+  const used = new Set<string>()
+  const add = (spec: InstructionsSpec): void => {
+    const part = instructionsPart(plugin, root, spec, used)
+    if (part !== undefined) push(part)
+  }
+  if (contract.id === 'kimi-code') {
+    const text = stringField(manifest, 'systemPrompt')
+    const path = stringField(manifest, 'systemPromptPath')
+    const file = path === undefined ? undefined : declaredPaths(reader, 'systemPromptPath', path)[0]
+    add({
+      name: 'system-prompt',
+      ...(file !== undefined ? { file } : {}),
+      ...(text !== undefined ? { text, textPath: `${manifestFile.length > 0 ? manifestFile : 'kimi.plugin.json'}#systemPrompt` } : {}),
+      label: 'Kimi Code plugin instructions',
+      description: 'Kimi Code plugin instructions added to every session',
+      maxBytes: KIMI_PROMPT_BYTES,
+    })
+    return
+  }
+  const { locations } = partLocations(reader, rule)
+  for (const location of locations) {
+    if (contract.id === 'gemini-cli') {
+      add({ file: location, label: 'Gemini CLI context', description: 'Gemini CLI context added to every session', imports: true })
+      continue
+    }
+    // Cursor: the rules that apply to every session.
+    const files = isDirectory(location) ? walkPartFiles(location, rule) : isFile(location) ? [location] : []
+    for (const file of files.filter(alwaysApplies)) {
+      add({ name: toPosix(relative(isDirectory(location) ? location : dirname(location), file)), file, label: 'Cursor rule that always applies', description: 'Cursor rule with alwaysApply: true, added to every session', frontmatter: true })
+    }
+  }
+}
+
+/** A Cursor rule whose frontmatter says `alwaysApply: true`. */
+function alwaysApplies(file: string): boolean {
+  return readMarkdownAsset(file)?.data['alwaysApply'] === true
 }
 
 // ---------------------------------------------------------------------------
@@ -706,7 +860,7 @@ function addHooks(reader: LayoutReader, push: (component: HookComponent) => void
       else modules.push(resolved)
     }
     const summary = hookTableSummary(table)
-    const undeclared = undeclaredHookOptions(reader, table)
+    const undeclared = blockedHookHandlers(reader, table)
     push({
       id: childId(plugin, 'hooks', stem(path)),
       kind: 'hooks',
@@ -732,7 +886,7 @@ function addInlineHooks(reader: LayoutReader, key: string, tables: ReadonlyArray
   }
   const table = readHookEventTable(data)
   const summary = hookTableSummary(table)
-  const undeclared = undeclaredHookOptions(reader, table)
+  const undeclared = blockedHookHandlers(reader, table)
   if (summary.events.length === 0) reader.warn('hooks-invalid', 'inline hooks have no event groups')
   push({
     id: childId(reader.plugin, 'hooks', 'inline'),
@@ -750,7 +904,8 @@ function addInlineHooks(reader: LayoutReader, key: string, tables: ReadonlyArray
 
 /**
  * The handlers of a hooks value that Harness Forge does not start: a command handler whose `command` (or its Windows
- * override) or exec-form `args` reference an option the manifest never declares.
+ * override) or exec-form `args` reference an option the manifest never declares, else a shell-form one whose command
+ * references `${user_config.*}` at all ({@link shellFormHandlerOptions}).
  *
  * Claude Code reports "a `${user_config.KEY}` reference to an option the manifest doesn't declare" as an error only for
  * an MCP server, as a check of `claude plugin validate`
@@ -762,12 +917,16 @@ function addInlineHooks(reader: LayoutReader, key: string, tables: ReadonlyArray
  * fails it the way it fails the shell-form case) and the other handlers of the file run. Only Claude Code's manifest has
  * `userConfig`.
  */
-function undeclaredHookOptions(reader: LayoutReader, table: HookEventTable): BlockedHandler[] {
+function blockedHookHandlers(reader: LayoutReader, table: HookEventTable): BlockedHandler[] {
   if (reader.contract.id !== 'claude-code') return []
   const declared = declaredOptionKeys(reader.manifest)
   return [...table.events].flatMap(([event, groups]) => groups.flatMap(group => group.handlers.flatMap((handler): BlockedHandler[] => {
+    const command = typeof handler['command'] === 'string' ? handler['command'] : ''
+    // The run checks in the same order (`HandlerRunner.command`).
     const keys = undeclaredHandlerOptions(handler, declared)
-    return keys.length > 0 ? [{ event, command: typeof handler['command'] === 'string' ? handler['command'] : '', code: 'user-config-undeclared', options: keys.map(key => `\${user_config.${key}}`) }] : []
+    if (keys.length > 0) return [{ event, command, code: 'user-config-undeclared', options: keys.map(key => `\${user_config.${key}}`) }]
+    const shellForm = shellFormHandlerOptions(handler)
+    return shellForm.length > 0 ? [{ event, command, code: 'user-config-shell-form', options: shellForm }] : []
   })))
 }
 
@@ -786,6 +945,24 @@ export function undeclaredHandlerOptions(
   return undeclaredKeys(texts, declared)
 }
 
+/**
+ * The `${user_config.*}` references, as written, in a shell-form command handler's `command` or Windows command; none
+ * in exec form (with `args`) or for another handler type. Claude Code: "A shell-form plugin hook whose `command`
+ * references `${user_config.*}` fails with an error instead of running", and "Before v2.1.207, shell-form plugin hook
+ * commands also substituted `${user_config.*}`" (https://code.claude.com/docs/en/hooks.md, "Fields that run through a
+ * shell" in https://code.claude.com/docs/en/plugins/manifest-reference.md). Both commands are read on every system, so
+ * the scan's answer does not depend on the machine: a handler written for the old substitution has it in both, and the
+ * one with it in the Windows command alone would fail where that command runs. The scan and the run
+ * (`HandlerRunner.command`) read a handler through this one function, so they agree.
+ */
+export function shellFormHandlerOptions(
+  handler: { readonly type?: unknown; readonly command?: unknown; readonly commandWindows?: unknown; readonly command_windows?: unknown; readonly args?: unknown },
+): string[] {
+  if (handler.type !== 'command' || handler.args !== undefined) return []
+  const texts = [handler.command, handler.commandWindows, handler.command_windows].filter((text): text is string => typeof text === 'string')
+  return [...new Set(texts.flatMap(text => text.match(/\$\{user_config\.[^}]*\}?/gu) ?? []))]
+}
+
 // ---------------------------------------------------------------------------
 // Parts with no DSH mapping yet
 // ---------------------------------------------------------------------------
@@ -798,7 +975,7 @@ export function undeclaredHandlerOptions(
  */
 function addUnmapped(reader: LayoutReader, manifest: Record<string, unknown>, push: (component: ForeignComponent) => void): void {
   const { root, plugin, contract } = reader
-  const add = (originalKind: string, name: string, description: string, path?: string): void => {
+  const add = (originalKind: string, name: string, description: string, path?: string, metadata?: Record<string, unknown>): void => {
     const label = name.length === 0 ? originalKind : `${originalKind}-${name}`
     push({
       id: childId(plugin, 'other', label),
@@ -807,34 +984,55 @@ function addUnmapped(reader: LayoutReader, manifest: Record<string, unknown>, pu
       name: label,
       description,
       ...(path !== undefined ? { path } : {}),
+      ...(metadata !== undefined ? { metadata } : {}),
     })
   }
+  const list = (value: string | readonly string[]): readonly string[] => typeof value === 'string' ? [value] : value
   for (const rule of contract.unmapped ?? []) {
     if ('key' in rule) {
-      const value = manifest[rule.key]
-      if (value !== undefined && !(Array.isArray(value) && value.length === 0)) {
-        add(rule.kind, '', rule.reason, reader.manifestFile)
-      }
+      const set = list(rule.key).some((key) => {
+        const value = manifest[key]
+        return value !== undefined && !(Array.isArray(value) && value.length === 0)
+      })
+      if (set) add(rule.kind, '', rule.reason, reader.manifestFile)
+      continue
+    }
+    if ('folders' in rule) {
+      const directory = join(root, rule.folders)
+      for (const folder of isDirectory(directory) ? childDirectories(directory) : []) add(rule.kind, folder, rule.reason, toPosix(relative(root, join(directory, folder))))
       continue
     }
     if ('directory' in rule) {
-      const directory = join(root, rule.directory)
+      const suffixes = list(rule.suffix)
+      const suffixOf = (name: string): string | undefined => suffixes.find(suffix => name.endsWith(suffix))
+      // A manifest key that names the files replaces the folder, as the harness's own parts do.
+      const declared = rule.override !== undefined && manifest[rule.override] !== undefined ? declaredPaths(reader, rule.override, manifest[rule.override]) : undefined
       const used = new Set<string>()
-      for (const file of walkFiles(directory, name => name.endsWith(rule.suffix), rule.recursive === true ? Infinity : 0)) {
-        const name = uniqueName(toPosix(relative(directory, file)).slice(0, -rule.suffix.length), used)
-        used.add(name)
-        add(rule.kind, name, rule.reason, toPosix(relative(root, file)))
+      for (const location of declared ?? [join(root, rule.directory)]) {
+        const files = isFile(location) ? [location] : walkFiles(location, name => suffixOf(name) !== undefined, rule.recursive === true ? Infinity : 0)
+        const base = isFile(location) ? dirname(location) : location
+        for (const file of files) {
+          if (rule.unless === 'always-apply' && alwaysApplies(file)) continue
+          const local = toPosix(relative(base, file))
+          const name = uniqueName(local.slice(0, local.length - (suffixOf(local) ?? '').length), used)
+          used.add(name)
+          add(rule.kind, name, rule.reason, toPosix(relative(root, file)))
+        }
       }
     } else if (rule.override !== undefined && manifest[rule.override] !== undefined) {
       const [file] = declaredPaths(reader, rule.override, manifest[rule.override])
       add(rule.kind, '', rule.reason, file === undefined ? reader.manifestFile : toPosix(relative(root, file)))
-    } else if (isFile(join(root, rule.file))) {
-      add(rule.kind, '', rule.reason, rule.file)
+    } else {
+      const file = list(rule.file).find(path => isFile(join(root, path)))
+      if (file !== undefined) add(rule.kind, '', rule.reason, file)
     }
   }
   const lsp = contract.parts.lspServers
   if (lsp !== undefined) {
-    for (const [name, server] of readNamedMaps(reader, lsp, 'lspServers')) add('lsp-server', kebabCase(name), `LSP server "${name}"`, server.path)
+    // The declaration as written, under the name it was declared with: the LSP row validates and starts it.
+    for (const [name, server] of readNamedMaps(reader, lsp, 'lspServers')) {
+      add('lsp-server', kebabCase(name), `LSP server "${name}"`, server.path, { lspServer: { name, config: server.raw, ...(server.declaredIn !== undefined ? { declaredIn: server.declaredIn } : {}) } })
+    }
   }
   const apps = contract.parts.apps
   if (apps !== undefined) {
@@ -944,7 +1142,7 @@ function addMcp(reader: LayoutReader, codex: boolean, push: (component: McpCompo
       warn('mcp-invalid', `MCP server "${name}" is not an object`)
       continue
     }
-    const raw = reader.contract.id === 'gemini-cli' ? geminiMcpServer(entry.raw) : entry.raw
+    const raw = dialectMcpServer(reader.contract.id, entry.raw)
     const serverName = uniqueName(name, seen, `${plugin}:${entry.path}:${name}`)
     seen.add(serverName)
     const id = childId(plugin, 'mcp', serverName)
@@ -966,7 +1164,9 @@ function addMcp(reader: LayoutReader, codex: boolean, push: (component: McpCompo
     const env = stringRecord(raw['env'])
     const headers = stringRecord(raw['headers'])
     const cwd = stringField(raw, 'cwd')
-    const tools = reader.contract.id === 'gemini-cli' ? geminiToolLists(raw) : {}
+    const tools = dialectToolLists(reader.contract.id, raw)
+    // Cursor's `envFile` "Path to an environment file to load more variables" (https://cursor.com/docs/mcp#stdio-server-configuration).
+    if (reader.contract.id === 'cursor' && typeof raw['envFile'] === 'string') warn('mcp-env-file', `MCP server "${name}" loads variables from ${raw['envFile']}, which Harness Forge does not read; set them in the environment DSH starts in`, { path: entry.path })
     push({
       id,
       kind: 'mcp',
@@ -1006,6 +1206,53 @@ function geminiMcpServer(server: Record<string, unknown>): Record<string, unknow
   if ('httpUrl' in server) return { ...server, type: 'streamable-http', url: server['httpUrl'] }
   if ('url' in server) return { ...server, type: 'sse' }
   return server
+}
+
+/**
+ * A server entry in the shared shape, for the dialects whose entries differ from it:
+ * - Gemini CLI ({@link geminiMcpServer});
+ * - Copilot CLI's `"type": "local"`, its name for stdio
+ *   (https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers#editing-the-configuration-file);
+ * - Kimi Code's `bearerTokenEnvVar`, "Name of an environment variable containing a bearer token"
+ *   (https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html#configuration), sent as Codex sends its
+ *   `bearer_token_env_var`: an `Authorization: Bearer ${NAME}` header read when the server connects, never at the scan.
+ */
+function dialectMcpServer(contract: LayoutContract['id'], server: Record<string, unknown>): Record<string, unknown> {
+  if (contract === 'gemini-cli') return geminiMcpServer(server)
+  if (contract === 'copilot-cli' && server['type'] === 'local') return { ...server, type: 'stdio' }
+  if (contract === 'kimi-code' && typeof server['bearerTokenEnvVar'] === 'string') {
+    const headers = isPlainObject(server['headers']) ? server['headers'] : {}
+    return { ...server, headers: { Authorization: `Bearer \${${server['bearerTokenEnvVar']}}`, ...headers } }
+  }
+  return server
+}
+
+/**
+ * The tool lists and timeouts a dialect's server entry carries, in the shape Harness Forge applies to every server:
+ * Gemini CLI's ({@link geminiToolLists}); Copilot CLI's `tools`, "`*` to include all tools … or a comma-separated list"
+ * (https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers); Kimi Code's
+ * `enabledTools` ("Tool allowlist"), `disabledTools` ("Tool blocklist"), `startupTimeoutMs` and `toolTimeoutMs`
+ * (https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html#configuration).
+ */
+function dialectToolLists(contract: LayoutContract['id'], server: Record<string, unknown>): Pick<McpComponent, 'enabledTools' | 'disabledTools' | 'startupTimeoutMs' | 'toolTimeoutMs'> {
+  const names = (value: unknown): string[] | undefined => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined
+  if (contract === 'gemini-cli') return geminiToolLists(server)
+  if (contract === 'copilot-cli') {
+    const tools = names(server['tools'])
+    return tools === undefined || tools.includes('*') ? {} : { enabledTools: tools }
+  }
+  if (contract !== 'kimi-code') return {}
+  const milliseconds = (value: unknown): number | undefined => typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
+  const enabled = names(server['enabledTools'])
+  const disabled = names(server['disabledTools']) ?? []
+  const startup = milliseconds(server['startupTimeoutMs'])
+  const tool = milliseconds(server['toolTimeoutMs'])
+  return {
+    ...(enabled !== undefined ? { enabledTools: enabled } : {}),
+    ...(disabled.length > 0 ? { disabledTools: disabled } : {}),
+    ...(startup !== undefined ? { startupTimeoutMs: startup } : {}),
+    ...(tool !== undefined ? { toolTimeoutMs: tool } : {}),
+  }
 }
 
 /** A `${user_config.KEY}` reference. */
@@ -1196,8 +1443,17 @@ function safeEntries(root: string): Array<{ name: string; isFile(): boolean; isD
   }
 }
 
-function walkMarkdown(root: string): string[] {
-  return walkFiles(root, name => name.toLowerCase().endsWith('.md'))
+/** The files of a part's folder: those with one of its suffixes (`LayoutRule.files`), Markdown by default. */
+function walkPartFiles(root: string, rule: LayoutRule): string[] {
+  const suffixes = rule.files ?? ['.md']
+  return walkFiles(root, name => suffixes.some(suffix => name.toLowerCase().endsWith(suffix)))
+}
+
+/** A part file's name without the part's suffix (`reviewer.agent.md` → `reviewer`), else without its extension. */
+function fileStem(file: string, rule: LayoutRule): string {
+  const name = basename(file)
+  const suffix = (rule.files ?? []).find(candidate => name.toLowerCase().endsWith(candidate))
+  return suffix === undefined ? stem(file) : name.slice(0, name.length - suffix.length)
 }
 
 /** Files under a directory, following linked directories and files once each. */

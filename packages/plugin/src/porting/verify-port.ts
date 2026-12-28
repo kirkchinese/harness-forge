@@ -6,15 +6,25 @@
  * It also reads the adapter's source for a hard-coded DSH home or a listing of
  * profiles (`adapter-paths.ts`), the brief's data access rules.
  * The creation-mode agent calls it before it reports a port done.
+ *
+ * A capability (`capabilities/registry.ts`) is verified the same way, for every
+ * plugin that needs it: a package declaring it in `harnessForge.provides`, its
+ * bundle running, its source's paths, and the capability's contract check
+ * against the running DSH. A part that needs a capability, and that no
+ * package's `ports` covers, is verified as its capability.
  * @module @kirkchinese/harness-forge/porting
  */
 import { existsSync } from 'node:fs'
-import { adapterPackageName, type ForeignPlugin } from '@kirkchinese/harness-forge-core'
+import { join } from 'node:path'
+import { adapterPackageName, type ForeignComponent, type ForeignPlugin } from '@kirkchinese/harness-forge-core'
 import { coveringAdapter, type AdapterCoverage } from '../workbench/overview.js'
-import { adapterReadiness, managerSnapshot, type PluginManagerLike, type ReadinessCheck } from '../workbench/adapter-coverage.js'
-import { PortSessions, type PortRecord } from './port-sessions.js'
+import { adapterReadiness, managerSnapshot, readJson, type ManagerSnapshot, type PluginManagerLike, type ReadinessCheck } from '../workbench/adapter-coverage.js'
+import { CAPABILITY_PORT, PortSessions, type PortRecord } from './port-sessions.js'
 import { hardCodedPaths, pathsDetail } from './adapter-paths.js'
-import { dshService } from '../dsh/host.js'
+import { capabilityPackageName, capabilityTitle } from './capability-brief.js'
+import { capabilitySpec, registryOf, type CapabilityId, type ContractHost } from '../capabilities/registry.js'
+import { capabilityNeed } from '../capabilities/detect.js'
+import { dshService, dshToolDefinitions } from '../dsh/host.js'
 import type { HarnessForge } from '../forge/service.js'
 import type { Workbench } from '../workbench/workbench.js'
 
@@ -27,11 +37,15 @@ export interface VerifyDeps {
   /** Absent when the profile composes no plugin manager. */
   readonly pluginManager: PluginManagerLike | undefined
   readonly sessions: PortSessions
+  /** The capability a part is ported as (not the tool-name note, which no adapter provides); none when absent. */
+  capabilityOf?(plugin: ForeignPlugin, component: ForeignComponent): CapabilityId | undefined
+  /** What a capability's contract check reads; without it the check cannot run and fails. */
+  contractHost?(): ContractHost
 }
 
-/** One check of the answer: the adapter's readiness, then its source's paths. */
+/** One check of the answer: the adapter's readiness, its source's paths, and a capability's contract. */
 export interface PortCheck {
-  readonly check: ReadinessCheck['check'] | 'paths'
+  readonly check: ReadinessCheck['check'] | 'paths' | 'contract'
   readonly ok: boolean
   readonly detail: string
 }
@@ -45,6 +59,8 @@ export interface PortVerification {
   readonly plugin: string
   readonly part: string
   readonly adapter?: string
+  /** Verified as this capability, for every plugin that needs it. */
+  readonly capability?: CapabilityId
   readonly checks: readonly PortCheck[]
 }
 
@@ -61,6 +77,9 @@ export async function verifyPort(deps: VerifyDeps, pluginId: string, componentId
   const base = { pluginId, componentId, plugin: plugin.name, part: component.name }
   const adapters = deps.adapters()
   const name = coveringAdapter(plugin, component, adapters)
+  // No package's `ports` names the part, and it needs a capability: one adapter provides that to every plugin.
+  const capability = name === undefined ? deps.capabilityOf?.(plugin, component) : undefined
+  if (capability !== undefined && capabilitySpec(capability)?.portable !== false) return { ...await verifyCapability(deps, capability, callerSession), ...base, capability }
   const checks: PortCheck[] = []
   if (name === undefined) {
     checks.push(check('declared', false, `no package installed in this DSH profile declares this part: its package.json needs "harnessForge": { "ports": [${JSON.stringify({ plugin: plugin.name, component: component.name })}] } (or the package is named ${adapterPackageName(plugin, component)}), and it must be installed with plugin_manager install_bundle`))
@@ -89,6 +108,46 @@ export async function verifyPort(deps: VerifyDeps, pluginId: string, componentId
   return { covered, ...base, ...(name !== undefined ? { adapter: name } : {}), checks }
 }
 
+/**
+ * Verify that an adapter provides a capability, and record the answer as that capability's port.
+ * @param callerSession - the session that asked, linked to the capability when no port session was recorded for it.
+ */
+export async function verifyCapability(deps: VerifyDeps, capability: CapabilityId, callerSession?: string): Promise<PortVerification> {
+  const base = { pluginId: CAPABILITY_PORT, componentId: capability, plugin: 'every plugin that needs it', part: capabilityTitle(capability), capability }
+  const declaring = deps.adapters().filter(adapter => (adapter.provides ?? []).includes(capability))
+  const checks: PortCheck[] = []
+  let chosen: AdapterCoverage | undefined
+  if (declaring.length === 0) {
+    checks.push(check('declared', false, `no package installed in this DSH profile declares it: its package.json needs "harnessForge": { "provides": [${JSON.stringify(capability)}] } (the brief names the package ${capabilityPackageName(capability)}), and it must be installed with plugin_manager install_bundle`))
+  } else {
+    // The first that DSH runs, else the first found: the one whose readiness is reported.
+    const snapshot: ManagerSnapshot | undefined = deps.pluginManager === undefined ? undefined : await managerSnapshot(deps.pluginManager)
+    chosen = declaring.find(adapter => snapshot !== undefined && adapterReadiness(adapter.name, snapshot).every(item => item.ok)) ?? declaring[0]!
+    checks.push(check('declared', true, `${chosen.name}${chosen.dir !== undefined ? ` (${chosen.dir})` : ''} declares it`))
+    if (snapshot === undefined) checks.push(check('enabled', false, 'this DSH profile composes no plugin manager, so whether the adapter is enabled cannot be checked'))
+    else checks.push(...adapterReadiness(chosen.name, snapshot))
+    const spec = capabilitySpec(capability)
+    if (spec?.check !== undefined) {
+      const host = deps.contractHost?.()
+      const manifest = chosen.dir !== undefined ? readJson(join(chosen.dir, 'package.json')) ?? {} : {}
+      const result = host === undefined ? { ok: false, detail: 'the running DSH cannot be read here, so the contract cannot be checked' } : spec.check(host, { manifest })
+      checks.push(check('contract', result.ok, result.detail))
+    }
+    if (chosen.dir !== undefined && existsSync(chosen.dir)) {
+      const findings = hardCodedPaths(chosen.dir)
+      checks.push(check('paths', findings.length === 0, pathsDetail(findings)))
+    }
+  }
+  const covered = checks.every(item => item.ok)
+  if (covered && chosen !== undefined) {
+    if (deps.sessions.get(CAPABILITY_PORT, capability) === undefined && callerSession !== undefined) deps.sessions.started(CAPABILITY_PORT, capability, callerSession)
+    deps.sessions.verified(CAPABILITY_PORT, capability, chosen.name)
+  } else {
+    deps.sessions.unverified(CAPABILITY_PORT, capability)
+  }
+  return { covered, ...base, ...(chosen !== undefined ? { adapter: chosen.name } : {}), checks }
+}
+
 /** Verification against this Harness Forge and the DSH it runs in. */
 export function forgeVerifyDeps(forge: HarnessForge, workbench: Workbench): VerifyDeps {
   return {
@@ -96,6 +155,22 @@ export function forgeVerifyDeps(forge: HarnessForge, workbench: Workbench): Veri
     adapters: () => workbench.adapters(),
     pluginManager: dshService(forge.ctx, 'pluginManager') as PluginManagerLike | undefined,
     sessions: new PortSessions(forge.statePath),
+    capabilityOf: (plugin, component) => {
+      const need = capabilityNeed(plugin, component, { settings: forge.ownSettings(plugin.source).plugin })
+      return need === undefined || need.capability === 'tool-names' ? undefined : need.capability
+    },
+    contractHost: () => ({
+      service: name => dshService(forge.ctx, name),
+      tools: (() => {
+        try {
+          return (dshToolDefinitions(forge.ctx) ?? []).map(definition => definition.name)
+        } catch {
+          return []
+        }
+      })(),
+      // Harness Forge's own `LSP` tool is registered exactly while its code intelligence is in use.
+      own: tool => tool === 'LSP' && registryOf(forge).of('code-intelligence').some(provider => provider.by === 'forge' && provider.status === 'active'),
+    }),
   }
 }
 

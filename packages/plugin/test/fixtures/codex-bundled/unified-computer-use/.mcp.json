@@ -1,0 +1,38 @@
+{
+  "mcpServers": {
+    "cua_repl": {
+      "command": "/opt/codex-app-fixture/resources/cua_node/bin/node_repl",
+      "args": [
+        "--require-browser-access"
+      ],
+      "enabled": true,
+      "enabled_tools": [
+        "js",
+        "js_reset",
+        "turn_ended"
+      ],
+      "omit_tools_from": [
+        "code_mode",
+        "deferred"
+      ],
+      "startup_timeout_sec": 120,
+      "tools": {
+        "js": {
+          "output_token_limit": 25000
+        }
+      },
+      "env_vars": [
+        "BROWSER_USE_ACCESS_EXECUTOR_ID",
+        "BROWSER_USE_ACCESS_PIPE_PATH",
+        "BROWSER_USE_ACCESS_VERIFYING_IDENTITY"
+      ],
+      "env": {
+        "NODE_REPL_NODE_MODULE_DIRS": "/opt/codex-app-fixture/resources/cua_node/lib/node_modules",
+        "NODE_REPL_NODE_PATH": "/opt/codex-app-fixture/resources/cua_node/bin/node",
+        "CODEX_HOME": "/home/user/.codex",
+        "BROWSER_USE_AVAILABLE_BACKENDS": "chrome,iab,mcpapps",
+        "CUA_REPL_ENABLED_SURFACES": "browser"
+      }
+    }
+  }
+}

@@ -13,12 +13,13 @@ packages/
 
 **core** 只依赖 Node 标准库和少量纯工具库（`yaml`、`smol-toml`、`ajv`），包含：
 
-- **方言**（`src/dialects/`）：每个工具一个文件夹，共用一个 `Dialect` 接口和一个注册表。方言声明自己的标记（清单、无清单的目录结构或通用格式兜底）、扫描插件根目录，并可选地给出默认发现文件夹、用户自己的资产、工具自己记录的插件、项目资产和会话来源。内置方言按识别顺序为：Claude Code（`.claude-plugin/plugin.json`、`~/.claude`、`.claude/`、会话记录）、Codex（`.codex-plugin/plugin.json`、`~/.codex`、`.codex/`）、OpenCode（`opencode.json`、代码插件），以及两种通用格式：Agent Plugins（可移植的 `plugin.json`）和 Agent Skills（列出的文件夹，内含 `<name>/SKILL.md`，可附带 `.mcp.json`；默认是 Gemini CLI 的 `~/.gemini/skills`）。`discoverPlugins`、`detectSource` 和 `scanRoot` 只经过注册表；`registerDialect` 可以再加一个；
+- **方言**（`src/dialects/`）：每个工具一个文件夹，共用一个 `Dialect` 接口和一个注册表。方言声明自己的标记（清单、无清单的目录结构或通用格式兜底）、扫描插件根目录，并可选地给出默认发现文件夹、用户自己的资产、工具自己记录的插件、项目资产和会话来源。内置方言按识别顺序为：Claude Code（`.claude-plugin/plugin.json`、`~/.claude`、`.claude/`、会话记录）、Codex（`.codex-plugin/plugin.json`、`~/.codex`、`.codex/`）、OpenCode（`opencode.json`、代码插件），以及两种通用格式：Agent Plugins（可移植的 `plugin.json`）和 Agent Skills（列出的文件夹，内含 `<name>/SKILL.md`，可附带 `.mcp.json`；默认是 Gemini CLI 的 `~/.gemini/skills`；列出 Gemini CLI 自己的设置时它们已包含这个文件夹，便不再单独列出）。`discoverPlugins`、`detectSource` 和 `scanRoot` 只经过注册表；`registerDialect` 可以再加一个；
 - **组件模型**（`ForeignPlugin`、`ForeignComponent`）：每个部分都是技能、命令、智能体、hook、MCP 服务、设置、代码、界面或“其他”组件之一。无法映射的部分带着缺口留在模型里，不会被丢掉；
 - **计划**（`planPlugin`）与 **评估**（`assess`、`collectGaps`）：插件需要什么、实际做到了什么、有哪些缺口；
 - **指令文件发现**（`loadInstructions`）：DSH 自己不读的指令文件；
 - **会话解析**：把 Claude Code 的会话记录读成统一模型，再写成 DSH 会话日志；
 - **移植说明**（`portBrief`）：**用 AI 补上** 使用的 Markdown 任务；
+- **身份**（`identityOf`、`sameness`、`groupSame`）：在多个原工具里找到的两个插件、技能或 MCP 服务何时是同一个，以及哪一份在这里运行得最好；
 - 插件市场、命名、许可证、指纹。
 
 **plugin** 依赖 core 和 DSH 的服务。**testkit** 把两者打包，在真实 DSH 里运行。
@@ -41,6 +42,8 @@ packages/
 | `harness-forge-sessions` | `./sessions` | `src/sessions/row.ts` | 会话导入；dsh-chat-import 运行时让位给它 |
 | `harness-forge-porter` | `./porter` | `src/porting/row.ts` | 移植说明与创造模式会话 |
 | `harness-forge-workbench` | `./workbench` | `src/workbench/row.ts` | 工作台页面调用的 Remote 方法（`harnessCompat` 命名空间） |
+| `harness-forge-statusline` | `./statusline` | `src/statusline/row.ts` | Claude Code 的 `statusLine`：为正在显示的会话运行，并以适配器界面 `harness-forge-statusline` 发布；提供 `status-line` 能力 |
+| `harness-forge-lsp` | `./lsp` | `src/lsp/row.ts` | 插件的 LSP 服务、`LSP` 工具和编辑后的诊断；提供 `code-intelligence` 能力 |
 
 另外两个导出 `./preset-tool-filter` 和 `./preset-fs-search` 不是 profile 里的行：它们挂在为导入智能体生成的预设里，用来落实智能体的工具列表。
 
@@ -64,8 +67,11 @@ context/     上下文行：指令文件
 sessions/    会话行：Claude Code、Codex、OpenCode 会话导入，登记到运行中的 DSH；dsh-chat-import 运行时让位
 porting/     移植行：移植说明与创造模式会话
 workbench/   工作台行：Remote 服务、总览、设置、适配器覆盖、模型工具
+statusline/  状态行行：statusLine 的运行、它的 stdin、ANSI 输出
+lsp/         LSP 行：LSP 客户端（stdio 上的 JSON-RPC）、服务管理、LSP 工具、编辑后的诊断
 presets/     ./preset-tool-filter 和 ./preset-fs-search 两个导出
 shared/      多行共用：util、正文渲染、调用（frontmatter 指令）
+capabilities/ 插件需要宿主提供的能力：各行登记提供者的注册表、识别规则、提供者查找、工具名称说明
 dsh/         从 DSH 取用的一切（见下）
 client/      工作台页面（浏览器包）
 ```
@@ -106,7 +112,7 @@ DSH 还在 1.0 之前，插件接口在版本之间会变。Harness Forge 从 DS
 1. **命令拦截**（`commands.ts`）。DSH 的 `commands` 服务在 `execute` 周围没有钩子，但 Harness Forge 需要：导入的插件还在挂载时，输入的命令要等待；Claude Code mod 的 `command.run` hook 要能看到、回答或替换输入的命令。所以 `execute` 只包装一次，每个使用者往同一条有序链上加拦截器。DSH 提供钩子后只需改这个模块。
 2. **退出检测**（`host.ts` 里的 `hostShuttingDown`）。DSH 没有公开的“正在退出”信号，但 Harness Forge 要区分 DSH 退出（结束每个进行中的会话并运行 `SessionEnd` hook）和自身重载（升级或改配置，会话继续）。它读取自身之上各 fiber 的 Cordis 4 状态（`DISPOSED`、`UNLOADING`），这两个数值由类型检查对照 Cordis 的枚举。
 
-包声明 `engines.dsh: ">=0.2.2-rc.3"`；DSH 的包是可选 peer 依赖，使用宿主自己的那一份。某个 DSH 版本移动或删除了名字时，插件从模块命名空间读取，按运行中的版本选用对应形式，因为对缺失导出的具名导入会让所有行都加载失败（`session-records.ts`、`agents/presets.ts` 的 `parseEntryRows`、`host.ts` 的 `listToolDefinitions`）。CI 的 e2e 任务在 next 线和 alpha 线（0.3.0-rc.1、0.3.0-alpha.1）、最新正式版（0.2.2-rc.5）和支持的最旧版本（0.2.2-rc.3）上各跑一遍。
+包声明 `engines.dsh: ">=0.2.2-rc.3"`；DSH 的包是可选 peer 依赖，使用宿主自己的那一份。某个 DSH 版本移动或删除了名字时，插件从模块命名空间读取，按运行中的版本选用对应形式，因为对缺失导出的具名导入会让所有行都加载失败（`session-records.ts`、`agents/presets.ts` 的 `parseEntryRows`、`host.ts` 的 `listToolDefinitions`）。CI 的 e2e 任务在最新版本（0.4.0-rc.1）、0.3 和 0.2 的最后一版（0.3.0-rc.5、0.2.2-rc.5）以及支持的最旧版本（0.2.2-rc.3）上各跑一遍。
 
 ## 可选集成
 

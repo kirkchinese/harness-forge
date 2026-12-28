@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { importPaths, instructionDirectories, INSTRUCTION_READ_BYTES, INSTRUCTION_PATHS_TRIED, INSTRUCTION_SKIPS_LISTED, loadInstructions, MAX_IMPORT_DEPTH, renderInstructions } from '../src/index.js'
+import { importPaths, instructionDirectories, INSTRUCTION_READ_BYTES, INSTRUCTION_PATHS_TRIED, INSTRUCTION_SKIPS_LISTED, loadInstructions, MAX_IMPORT_DEPTH, renderInstructions, type AddedInstructions } from '../src/index.js'
 
 const temporary: string[] = []
 afterEach(() => {
@@ -336,5 +336,75 @@ describe('renderInstructions', () => {
       { path: join(proj, '.claude', 'CLAUDE.md'), reason: 'a link to a file outside the workspace' },
       { path: join(proj, 'CLAUDE.local.md'), reason: 'a link to a file outside the workspace' },
     ])
+  })
+})
+
+describe('text other harnesses add', () => {
+  const added = (root: string, file: string, extra: Partial<AddedInstructions> = {}): AddedInstructions => ({ partId: `p:${file}`, label: `label of ${file}`, file: join(root, file), trusted: false, within: join(root, 'plugin'), ...extra })
+
+  it('reads a plugin\'s text after Codex\'s file and before Claude Code\'s, with imports only from the plugin', () => {
+    const { root, home } = world({
+      'home/.claude/CLAUDE.md': 'CLAUDE-USER',
+      'home/.codex/AGENTS.md': 'CODEX-GLOBAL',
+      'plugin/GEMINI.md': 'GEMINI-CONTEXT\n@./more.md\n@../secret.md',
+      'plugin/more.md': 'IMPORTED-FROM-PLUGIN',
+      'secret.md': 'SECRET',
+      'work/.git/HEAD': '',
+    })
+    const set = loadInstructions({ cwd: join(root, 'work'), home, codexHome: join(home, '.codex'), added: [added(root, 'plugin/GEMINI.md', { imports: true })] })
+    expect(names(set, root)).toEqual(['home/.codex/AGENTS.md', 'plugin/GEMINI.md', 'plugin/more.md', 'home/.claude/CLAUDE.md'])
+    expect(set.files[2]).toMatchObject({ kind: 'import', partId: 'p:plugin/GEMINI.md' })
+    expect(set.skipped).toEqual([{ path: join(root, 'secret.md'), reason: 'an import outside the plugin' }])
+    const text = renderInstructions(set.files).text
+    expect(text).toContain(`Contents of ${join(root, 'plugin/GEMINI.md')} (label of plugin/GEMINI.md):`)
+    expect(text).not.toContain('SECRET')
+  })
+
+  it('lets the person\'s own text import from anywhere; leaves a plugin file outside its folder out', () => {
+    const { root, home } = world({ 'home/.gemini/GEMINI.md': 'MINE @../../notes.md', 'notes.md': 'NOTES', 'elsewhere/x.md': 'X', 'work/.git/HEAD': '' })
+    const own = loadInstructions({ cwd: join(root, 'work'), home, added: [{ partId: 'own', label: 'own', file: join(home, '.gemini/GEMINI.md'), imports: true, trusted: true }] })
+    expect(names(own, root)).toEqual(['home/.gemini/GEMINI.md', 'notes.md'])
+    const outside = loadInstructions({ cwd: join(root, 'work'), home, added: [added(root, 'elsewhere/x.md')] })
+    expect(outside.files).toEqual([])
+  })
+
+  it('drops frontmatter, leaves out a text over its harness\'s limit, and puts inline text first', () => {
+    const { root, home } = world({ 'plugin/rule.mdc': '---\nalwaysApply: true\n---\nRULE-BODY', 'plugin/big.md': 'x'.repeat(40), 'work/.git/HEAD': '' })
+    const set = loadInstructions({
+      cwd: join(root, 'work'),
+      home,
+      added: [
+        added(root, 'plugin/rule.mdc', { frontmatter: true }),
+        added(root, 'plugin/big.md', { maxBytes: 32, text: 'INLINE', textPath: 'kimi.plugin.json#systemPrompt' }),
+      ],
+    })
+    expect(set.files.map(file => [file.path.replace(root, '').replaceAll('\\', '/'), file.content])).toEqual([['/plugin/rule.mdc', 'RULE-BODY'], ['kimi.plugin.json#systemPrompt', 'INLINE']])
+    expect(set.skipped.map(item => item.reason)).toEqual(['larger than 32 bytes, which its harness does not add'])
+  })
+
+  it('adds the same text once: not what DSH loads itself, nor what an earlier file added', () => {
+    const { root, home } = world({
+      'work/.git/HEAD': '',
+      'work/AGENTS.md': 'Shared rules.\n',
+      'plugin/a.md': 'Shared rules.\r\n',
+      'plugin/b.md': '  Plugin rules.',
+      'plugin/c.md': 'Plugin rules.\n\n',
+      'home/.dsh/AGENTS.md': 'Global DSH.',
+      'home/.claude/CLAUDE.md': 'Global DSH.',
+    })
+    const set = loadInstructions({
+      cwd: join(root, 'work'),
+      home,
+      hostLoads: ['AGENTS.md', 'CLAUDE.md'],
+      alreadyIn: [join(home, '.dsh/AGENTS.md')],
+      added: [added(root, 'plugin/a.md'), added(root, 'plugin/b.md'), added(root, 'plugin/c.md')],
+    })
+    expect(names(set, root)).toEqual(['plugin/b.md'])
+    expect(set.duplicates).toEqual([
+      { path: join(root, 'plugin/a.md'), partId: 'p:plugin/a.md', sameAs: join(root, 'work/AGENTS.md') },
+      { path: join(root, 'plugin/c.md'), partId: 'p:plugin/c.md', sameAs: join(root, 'plugin/b.md') },
+      { path: join(home, '.claude/CLAUDE.md'), sameAs: join(home, '.dsh/AGENTS.md') },
+    ])
+    expect(set.hostTexts.get('Shared rules.')).toBe(join(root, 'work/AGENTS.md'))
   })
 })

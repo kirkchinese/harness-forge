@@ -34,7 +34,7 @@ const RUNNING_STATES: ReadonlySet<OverviewPart['state']> = new Set(['works', 'pa
 /** Surfaces that are text or colours DSH applies itself, not a program the plugin starts. */
 const TEXT_SURFACES: ReadonlySet<string> = new Set(['output-style', 'theme'])
 /** `other` parts that start nothing here: instructions, and connectors OpenAI hosts. */
-const INERT_OTHER: ReadonlySet<string> = new Set(['codex-instructions', 'app-connector'])
+const INERT_OTHER: ReadonlySet<string> = new Set(['codex-instructions', 'instructions', 'app-connector'])
 /** An inline `` !`cmd` `` or a fenced ```` ```! ```` block (see core `hasShellDirective`). */
 const SHELL_LINES = /^```!\s*\n([^]*?)^```|(?:^|\s)!`([^`\n]+)`/gmu
 
@@ -79,7 +79,13 @@ function runnerOf(plugin: ForeignPlugin, component: ForeignComponent): { what: C
       const declared = ['hooks', 'mcpServers'].filter(key => component.frontmatter[key] !== undefined)
       return declared.length > 0 ? { what: 'agent', detail: declared.join(', ') } : undefined
     }
-    case 'other': return INERT_OTHER.has(component.originalKind) ? undefined : { what: 'script', detail: component.originalKind }
+    case 'other': {
+      if (INERT_OTHER.has(component.originalKind)) return undefined
+      // An LSP server starts its declared command.
+      const server = component.originalKind === 'lsp-server' ? (component.metadata?.['lspServer'] as { config?: { command?: unknown; args?: unknown } } | undefined)?.config : undefined
+      if (typeof server?.command === 'string') return { what: 'script', detail: [server.command, ...(Array.isArray(server.args) ? server.args.filter((arg): arg is string => typeof arg === 'string') : [])].join(' ') }
+      return { what: 'script', detail: component.originalKind }
+    }
     default: return undefined
   }
 }

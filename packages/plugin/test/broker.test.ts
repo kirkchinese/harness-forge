@@ -1,12 +1,13 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { Session, pluginRecordOf } from '@deepseek-ai/dsh-session'
 import { HookBroker, type HookBrokerHost, type HookObservation } from '../src/hooks/broker.js'
 import { parseHookTable } from '../src/hooks/config.js'
 import { createForeignShell } from '../src/hooks/shell.js'
+import { publicToolName } from '../src/mcp/policy.js'
 
 /**
  * One hook script for every case. It records the payload it received and
@@ -55,6 +56,18 @@ process.stdin.on('end', () => {
     case 'marker-only': process.stdout.write('{"async": true}\\n'); return
     case 'marker-deny': process.stdout.write('{"async": true}\\n' + JSON.stringify({ decision: 'block', reason: 'too late' }) + '\\n'); return
     case 'marker-exit2': process.stdout.write('{"async": true}\\n'); process.stderr.write('no rm'); process.exit(2)
+    case 'marker-slow': {
+      process.stdout.write('{"async": true}\\n')
+      setTimeout(() => process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event.hook_event_name, additionalContext: 'slow done' } }) + '\\n'), 2000)
+      return
+    }
+    case 'marker-hold': {
+      // Keeps running until it is ended; its pid tells the test whether it was.
+      fs.writeFileSync(process.env.CLAUDE_PLUGIN_DATA + '/hold.pid', String(process.pid))
+      process.stdout.write((process.argv[3] || '{"async": true}') + '\\n')
+      setInterval(() => {}, 1000)
+      return
+    }
     case 'two-objects': process.stdout.write('{"a": 1}\\n{"b": 2}\\n'); return
     case 'async-context': setTimeout(() => out({ hookSpecificOutput: { hookEventName: event.hook_event_name, additionalContext: 'async done' } }), 100); return
     default: return
@@ -120,7 +133,7 @@ interface LabSettings {
 const node = (mode: string, extra: Record<string, unknown> = {}) => ({ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/hook.js', mode], ...extra })
 const shellForm = (mode: string, extra: Record<string, unknown> = {}) => ({ type: 'command', command: `node "\${CLAUDE_PLUGIN_ROOT}/hook.js" ${mode}`, ...extra })
 
-function lab(hooks: Record<string, unknown>, dialect: 'claude-code' | 'codex' = 'claude-code', settings: LabSettings = {}, host: Partial<HookBrokerHost> = {}): Lab {
+function lab(hooks: Record<string, unknown>, dialect: 'claude-code' | 'codex' = 'claude-code', settings: LabSettings = {}, host: Partial<HookBrokerHost> = {}, services: Record<string, unknown> = {}): Lab {
   const root = mkdtempSync(join(tmpdir(), 'harness-forge-broker-'))
   temporary.push(root)
   writeFileSync(join(root, 'hook.js'), HOOK_SCRIPT, 'utf8')
@@ -141,7 +154,7 @@ function lab(hooks: Record<string, unknown>, dialect: 'claude-code' | 'codex' = 
   const shutdown = { state: 2 }
   const ctx = {
     fiber: { state: 2, parent: { fiber: shutdown } },
-    get: (name: string) => (name === 'tools' ? tools : name === 'agents' ? { get: (id: string) => agents.get(id) } : undefined),
+    get: (name: string) => services[name] ?? (name === 'tools' ? tools : name === 'agents' ? { get: (id: string) => agents.get(id) } : undefined),
     on(name: string, listener: (...args: unknown[]) => unknown) {
       listeners.set(name, [...listeners.get(name) ?? [], listener])
       return () => {}
@@ -229,6 +242,17 @@ describe('HookBroker — PreToolUse', () => {
     expect(payload).toMatchObject({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf build', description: 'x' }, tool_use_id: 'call-1', session_id: 'session-root' })
     expect(typeof payload?.['transcript_path']).toBe('string')
     expect(existsSync(String(payload?.['transcript_path']))).toBe(true)
+  })
+
+  it('lets the call go ahead with a hook error when a prompt hook\'s model gives no {"ok": …}, and denies on an explicit {"ok": false}', async () => {
+    const model = (text: string) => ({ llm: { prepareCall: async () => ({ config: {}, stream: async function* () { yield { type: 'text-delta', text } } }) } })
+    const confused = lab({ PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'prompt', prompt: 'Block reads of .env' }] }] }, 'claude-code', {}, {}, model('Let me think about {this} first.'))
+    const agent = fakeAgent()
+    expect(await confused.emit('tools/pre-execute', exec(agent, 'pwsh', { command: 'cat .env' }), allow)).toEqual({ kind: 'allow' })
+    expect(notices(agent)).toEqual([expect.objectContaining({ kind: 'hook-error', text: expect.stringContaining('it answered: Let me think about {this} first.') })])
+    expect(confused.observations).toEqual([expect.objectContaining({ componentId: 'demo:hooks', ok: false })])
+    const refusing = lab({ PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'prompt', prompt: 'Block reads of .env' }] }] }, 'claude-code', {}, {}, model('Reading it would leak secrets.\n{"ok": false, "reason": "reads .env"}'))
+    expect(await refusing.emit('tools/pre-execute', exec(fakeAgent(), 'pwsh', { command: 'cat .env' }), allow)).toMatchObject({ kind: 'deny', reason: 'reads .env' })
   })
 
   it('takes a JSON deny reason and lets deny win over allow from another hook', async () => {
@@ -328,6 +352,83 @@ describe('HookBroker — PreToolUse', () => {
     const hooks = lab({ PreToolUse: [{ matcher: 'Read', hooks: [shellForm('deny-json')] }] })
     const decision = await hooks.emit('tools/pre-execute', exec(fakeAgent(), 'read', { file_path: 'a' }), allow)
     expect(decision).toEqual({ kind: 'deny', reason: 'json says no', info: HOOK_DENIED })
+  })
+})
+
+// https://code.claude.com/docs/en/hooks.md, "Block the action when a hook fails": `onFailure` on an `mcp_tool` hook; its
+// server not being connected, an `isError` result, and with "block" a non-empty answer that sets no output field but
+// `reason`, are failures.
+describe('HookBroker — mcp_tool onFailure', () => {
+  /** A lab whose MCP tools all answer `answer`; `server` is what the MCP row resolves the hook's server to. */
+  const mcpLab = (extra: Record<string, unknown>, answer: string, options: { server?: string; isError?: boolean; dialect?: 'claude-code' | 'codex' } = {}) => {
+    const calls: string[] = []
+    const tools = {
+      get: (name: string) => ({
+        execute: async () => { calls.push(name); return { text: answer, ...(options.isError === true ? { isError: true } : {}) } },
+        output: { render: (_args: unknown, value: { text: string }) => [{ type: 'text', text: value.text }] },
+      }),
+    }
+    const server = 'server' in options ? options.server : 'guard'
+    const hooks = lab({ PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'mcp_tool', server: 'guard', tool: 'check', input: {}, ...extra }] }] }, options.dialect ?? 'claude-code', {}, { mcpHookServer: () => server }, { tools })
+    return { hooks, calls, decide: (agent = fakeAgent()) => hooks.emit('tools/pre-execute', exec(agent, 'pwsh', { command: 'ls' }), allow) }
+  }
+  const blocking = 'failed; blocking because onFailure is "block"'
+
+  it('reads onFailure on mcp_tool handlers', () => {
+    const table = parseHookTable({ hooks: { PreToolUse: [{ hooks: [{ type: 'mcp_tool', server: 's', tool: 't', onFailure: 'block' }, { type: 'mcp_tool', server: 's', tool: 't', onFailure: 'later' }] }] } })
+    const [blocks, ignored] = table.get('PreToolUse')?.[0]?.handlers ?? []
+    expect(blocks).toMatchObject({ type: 'mcp_tool', onFailure: 'block' })
+    expect(ignored).not.toHaveProperty('onFailure')
+  })
+
+  it('lets the call go ahead with a hook error when the server is not connected, and denies it with "block"', async () => {
+    const agent = fakeAgent()
+    expect(await mcpLab({}, '{}', { server: undefined }).decide(agent)).toEqual({ kind: 'allow' })
+    expect(notices(agent)).toEqual([expect.objectContaining({ kind: 'hook-error', text: expect.stringContaining('"guard" is not a connected server') })])
+    const denied = await mcpLab({ onFailure: 'block' }, '{}', { server: undefined }).decide() as { kind: string; reason: string }
+    expect(denied.kind).toBe('deny')
+    expect(denied.reason).toContain(`PreToolUse:Bash hook error: [guard/check]: ${blocking}`)
+    expect(denied.reason).toContain('"guard" is not a connected server')
+  })
+
+  it('lets the call go ahead when the tool returns an error, unless onFailure is "block"', async () => {
+    expect(await mcpLab({}, 'scanner down', { isError: true }).decide()).toEqual({ kind: 'allow' })
+    expect(await mcpLab({ onFailure: 'continue' }, 'scanner down', { isError: true }).decide()).toEqual({ kind: 'allow' })
+    expect(await mcpLab({ onFailure: 'block' }, 'scanner down', { isError: true }).decide()).toMatchObject({ kind: 'deny', reason: expect.stringContaining('returned an error: scanner down') })
+  })
+
+  it('with "block", counts a non-empty answer that sets no output field but reason as a failure', async () => {
+    for (const answer of ['looks fine', '{"reason": "fine"}', '{"verdict": "ok"}']) {
+      const run = mcpLab({ onFailure: 'block' }, answer)
+      expect(await run.decide()).toMatchObject({ kind: 'deny', reason: expect.stringContaining('MCP tool guard/check answered without a hook output field: ') })
+      expect(run.calls).toEqual([publicToolName('guard', 'check')])
+      expect(await mcpLab({}, answer).decide()).toEqual({ kind: 'allow' })
+    }
+    for (const answer of ['', '{}', '{"systemMessage": "scanned"}', '{"reason": "scanned", "suppressOutput": true}']) {
+      expect(await mcpLab({ onFailure: 'block' }, answer).decide()).toEqual({ kind: 'allow' })
+    }
+  })
+
+  // Codex has no onFailure: its MCP tool hooks' "errors, missing servers, and unavailable tools don't block the operation".
+  it('never blocks a Codex mcp_tool hook on failure', async () => {
+    expect(await mcpLab({ onFailure: 'block' }, '{}', { server: undefined, dialect: 'codex' }).decide()).toEqual({ kind: 'allow' })
+    expect(await mcpLab({ onFailure: 'block' }, 'scanner down', { isError: true, dialect: 'codex' }).decide()).toEqual({ kind: 'allow' })
+  })
+
+  it('skips a server waiting for the person\'s settings, but runs and denies with "block", where it is not connected', async () => {
+    const waiting = (extra: Record<string, unknown>) => {
+      const hooks = lab({}, 'claude-code', {}, { mcpHookServer: () => undefined })
+      const table = parseHookTable({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'mcp_tool', server: 'guard', tool: 'check', ...extra }] }] } })
+      hooks.broker.add({ componentId: 'waits:hooks', pluginId: 'claude-code:waits', dialect: 'claude-code', pluginRoot: hooks.root, dataDir: hooks.root, table, origin: 'plugin', settingsServers: new Map([['guard', '/home/x/.claude.json']]) })
+      return hooks
+    }
+    const skipped = waiting({})
+    const agent = fakeAgent()
+    expect(await skipped.emit('tools/pre-execute', exec(agent, 'pwsh', { command: 'ls' }), allow)).toEqual({ kind: 'allow' })
+    expect(notices(agent)).toEqual([])
+    expect(skipped.observations).toEqual([])
+    const blocked = waiting({ onFailure: 'block' })
+    expect(await blocked.emit('tools/pre-execute', exec(fakeAgent(), 'pwsh', { command: 'ls' }), allow)).toMatchObject({ kind: 'deny', reason: expect.stringContaining(blocking) })
   })
 })
 
@@ -447,11 +548,77 @@ describe('HookBroker — prompts, sessions and turns', () => {
     expect(JSON.stringify(agent.session.snapshotEvents())).not.toMatch(/"decision":"block"/u)
   })
 
-  it('keeps blocking when a hook that printed the marker exits 2 or is onFailure "block"', async () => {
+  it('cannot block by exit 2 once the marker moved it to the background, and says so', async () => {
     const exit2 = lab({ PreToolUse: [{ hooks: [node('marker-exit2')] }] })
-    expect(await exit2.emit('tools/pre-execute', exec(fakeAgent(), 'read', { file_path: 'a' }), allow)).toMatchObject({ kind: 'deny', reason: expect.stringContaining('no rm'), info: HOOK_DENIED })
+    const agent = fakeAgent()
+    expect(await exit2.emit('tools/pre-execute', exec(agent, 'read', { file_path: 'a' }), allow)).toEqual({ kind: 'allow' })
+    await exit2.broker.drain()
+    expect(notices(agent)).toEqual([expect.objectContaining({ kind: 'hook-error', text: expect.stringMatching(/exited 2 after its \{"async": true\} line.*cannot block \(no rm\)/u) })])
+    expect(exit2.observations).toEqual([expect.objectContaining({ ok: false })])
+  })
+
+  it('keeps waiting for, and blocking by, a hook that printed the marker and is onFailure "block"', async () => {
     const failing = lab({ PreToolUse: [{ hooks: [node('marker-context', { onFailure: 'block' })] }] })
     expect(await failing.emit('tools/pre-execute', exec(fakeAgent(), 'read', { file_path: 'a' }), allow)).toMatchObject({ kind: 'deny', reason: expect.stringContaining('several JSON values'), info: HOOK_DENIED })
+  })
+
+  it('lets the event go on as soon as the marker line is printed, and delivers the response when the hook ends', async () => {
+    const hooks = lab({ PreToolUse: [{ hooks: [node('marker-slow')] }] })
+    const agent = fakeAgent()
+    const started = performance.now()
+    expect(await hooks.emit('tools/pre-execute', exec(agent, 'read', { file_path: 'a' }), allow)).toEqual({ kind: 'allow' })
+    // The hook waits 2 s after the marker before it answers.
+    expect(performance.now() - started).toBeLessThan(1500)
+    expect(agent.injected).toEqual([])
+    await hooks.broker.drain()
+    expect(performance.now() - started).toBeGreaterThan(1900)
+    expect(text(agent.injected[0])).toContain('slow done')
+    expect(hooks.observations).toEqual([expect.objectContaining({ ok: true })])
+  })
+
+  /** Whether the process of this pid still runs. */
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const heldPid = (hooks: Lab): number => Number(readFileSync(join(hooks.root, 'hold.pid'), 'utf8'))
+
+  it('ends a moved hook at its asyncTimeout, counted from the marker, and says so', async () => {
+    const hooks = lab({ PreToolUse: [{ hooks: [{ ...node('marker-hold'), args: ['${CLAUDE_PLUGIN_ROOT}/hook.js', 'marker-hold', '{"async": true, "asyncTimeout": 300}'] }] }] })
+    const agent = fakeAgent()
+    expect(await hooks.emit('tools/pre-execute', exec(agent, 'read', { file_path: 'a' }), allow)).toEqual({ kind: 'allow' })
+    await hooks.broker.drain()
+    expect(notices(agent)).toEqual([expect.objectContaining({ kind: 'hook-error', text: expect.stringContaining('timed out after 300ms') })])
+    await vi.waitFor(() => expect(alive(heldPid(hooks))).toBe(false))
+  })
+
+  it('ends a moved hook without asyncTimeout at the handler\'s own timeout', async () => {
+    const hooks = lab({ PreToolUse: [{ hooks: [node('marker-hold', { timeout: 1 })] }] })
+    const agent = fakeAgent()
+    expect(await hooks.emit('tools/pre-execute', exec(agent, 'read', { file_path: 'a' }), allow)).toEqual({ kind: 'allow' })
+    await hooks.broker.drain()
+    expect(notices(agent)).toEqual([expect.objectContaining({ kind: 'hook-error', text: expect.stringContaining('timed out after 1000ms') })])
+  })
+
+  it('cancels a moved hook when the broker stops (DSH exiting, Harness Forge reloaded), not when the event\'s own signal ends', async () => {
+    const hooks = lab({ PreToolUse: [{ hooks: [node('marker-hold')] }] })
+    const agent = fakeAgent()
+    const event = new AbortController()
+    expect(await hooks.emit('tools/pre-execute', { ...exec(agent, 'read', { file_path: 'a' }), signal: event.signal }, allow)).toEqual({ kind: 'allow' })
+    await vi.waitFor(() => expect(existsSync(join(hooks.root, 'hold.pid'))).toBe(true))
+    const pid = heldPid(hooks)
+    event.abort()
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(alive(pid)).toBe(true)
+    await hooks.stop()
+    await hooks.broker.drain()
+    await vi.waitFor(() => expect(alive(pid)).toBe(false))
+    // Cancelled, not failed: nothing to tell.
+    expect(notices(agent)).toEqual([])
   })
 
   it('counts a marker-only run of a once-only skill hook as done, so it runs once', async () => {
@@ -482,6 +649,74 @@ describe('HookBroker — prompts, sessions and turns', () => {
     expect(await hooks.emit('tools/pre-execute', exec(agent, 'read', { file_path: 'a' }), allow)).toEqual({ kind: 'allow' })
     expect(hooks.observations).toEqual([expect.objectContaining({ event: 'PreToolUse', ok: false })])
     expect(notices(agent)[0]?.text).toMatch(/^PreToolUse:Read hook error: \[exit 7\]: Failed with non-blocking status code 7/u)
+  })
+
+  it('reports a background run whose delivery throws as a fault of its part, once per handler and session', async () => {
+    const hooks = lab({ PostToolUse: [{ hooks: [node('async-context', { async: true })] }] })
+    // A session that no longer takes context throws on inject.
+    const agent = { ...fakeAgent(), inject: () => { throw new Error('the session is closed') } }
+    for (const callId of ['c1', 'c2']) {
+      await hooks.emit('tools/post-execute', exec(agent, 'read', { file_path: 'a' }, callId), { isError: false, content: [] }, accept)
+      await hooks.broker.drain()
+    }
+    expect(hooks.observations.filter(item => !item.ok)).toEqual([
+      expect.objectContaining({ componentId: 'demo:hooks', event: 'PostToolUse', detail: expect.stringMatching(/handling its background run failed: the session is closed/u) }),
+    ])
+  })
+})
+
+describe('HookBroker — Interrupt', () => {
+  it('runs a Claude Code Interrupt hook whose matcher is "user" when the person stops the turn, with source and reason', async () => {
+    // Claude Code's own example: `"matcher": "user"`, input `{ source, reason }` (https://code.claude.com/docs/en/hooks.md#interrupt).
+    const hooks = lab({ Interrupt: [{ matcher: 'user', hooks: [node('default')] }] })
+    const agent = fakeAgent('session-esc')
+    await hooks.emit('agent/created', { agent, source: 'startup', signal: new AbortController().signal })
+    await hooks.emit('session/event', agent.session, { type: 'turn/end', data: { turn: 3, reason: { kind: 'aborted', reason: { kind: 'user' } } } })
+    await hooks.broker.drain()
+    const ran = hooks.seen().filter(item => item.event['hook_event_name'] === 'Interrupt')
+    expect(ran).toHaveLength(1)
+    expect(ran[0]?.event).toMatchObject({ source: 'user', reason: 'stop' })
+  })
+
+  it('gives a Codex Interrupt hook no Claude Code fields', async () => {
+    const hooks = lab({ Interrupt: [{ hooks: [node('default')] }] }, 'codex')
+    const agent = fakeAgent('session-esc-codex')
+    await hooks.emit('agent/created', { agent, source: 'startup', signal: new AbortController().signal })
+    await hooks.emit('session/event', agent.session, { type: 'turn/end', data: { turn: 3, reason: { kind: 'aborted', reason: { kind: 'user' } } } })
+    await hooks.broker.drain()
+    const [ran] = hooks.seen().filter(item => item.event['hook_event_name'] === 'Interrupt')
+    expect(ran?.event).toMatchObject({ turn_id: '3' })
+    expect(ran?.event).not.toHaveProperty('source')
+  })
+
+  it('ignores `async` on a Claude Code Interrupt hook, as Claude Code does, so the handler\'s timeout ends it', async () => {
+    const hooks = lab({ Interrupt: [{ hooks: [node('marker-hold', { async: true, timeout: 1 })] }] })
+    const agent = fakeAgent('session-esc-async')
+    await hooks.emit('agent/created', { agent, source: 'startup', signal: new AbortController().signal })
+    await hooks.emit('session/event', agent.session, { type: 'turn/end', data: { turn: 3, reason: { kind: 'aborted', reason: { kind: 'user' } } } })
+    try {
+      await vi.waitFor(() => expect(hooks.observations).toEqual([expect.objectContaining({ event: 'Interrupt', ok: false, detail: expect.stringContaining('timed out after 1000ms') })]), { timeout: 8000 })
+      const pid = Number(readFileSync(join(hooks.root, 'hold.pid'), 'utf8'))
+      await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow())
+    } finally {
+      await hooks.stop()
+    }
+  }, 15_000)
+})
+
+describe('HookBroker — FileChanged', () => {
+  it('outlives an error of a file watcher (Windows reports a watched folder that is removed as one) instead of ending DSH', async () => {
+    const hooks = lab({ FileChanged: [{ matcher: '.envrc', hooks: [node('default')] }] })
+    const agent = fakeAgent('session-watch')
+    // Reached through the broker's parts: the watcher is what fs.watch returned for the working directory.
+    const parts = hooks.broker as unknown as { engine: { state: (session: unknown) => { cwd?: string; watchers: Array<import('node:events').EventEmitter> } }; events: { startWatching: (agent: unknown) => void } }
+    parts.engine.state(agent.session).cwd = hooks.root
+    parts.events.startWatching(agent)
+    const [watcher] = parts.engine.state(agent.session).watchers
+    expect(watcher).toBeDefined()
+    // An 'error' with no listener throws, and from fs.watch's callback that is an uncaught exception.
+    expect(() => watcher!.emit('error', Object.assign(new Error('EPERM: operation not permitted, watch'), { code: 'EPERM' }))).not.toThrow()
+    await hooks.stop()
   })
 })
 

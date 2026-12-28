@@ -68,7 +68,11 @@ export class SessionEvents {
           this.detachedEvent(agent, { event: 'StopFailure', subject: 'max_output_tokens', fields: { error: 'max_output_tokens', last_assistant_message: lastAssistantText(session) } })
         }
         if (reason['kind'] === 'aborted' && isRecord(reason['reason']) && reason['reason']['kind'] === 'user' && this.engine.has('Interrupt')) {
-          this.detachedEvent(agent, { event: 'Interrupt', fields: { turn_id: String(data['turn'] ?? '') } })
+          // Claude Code's Interrupt matches on `source` and receives `source` and `reason`
+          // (https://code.claude.com/docs/en/hooks.md#interrupt-input): a person stopping the turn is `user`/`stop`.
+          // Codex's matcher is ignored here (matcher.ts) and its input has no such fields (`payload` adds them for Claude Code only).
+          // Its default timeout is Claude Code's 30 s (hooks.md "Timeouts"); Codex's own short one wins (`timeoutFor`).
+          this.detachedEvent(agent, { event: 'Interrupt', subject: 'user', fields: { turn_id: String(data['turn'] ?? '') }, defaultTimeoutMs: 30_000 })
         }
         return
       }
@@ -166,6 +170,9 @@ export class SessionEvents {
           const kind = existsSync(path) ? 'change' : 'unlink'
           this.detachedEvent(agent, { event: 'FileChanged', subject: basename(path), fields: { file_path: path, event: kind } }, true, this.engine.envFile(agent.session, 'cwd'))
         })
+        // A watcher that fails (its folder removed: EPERM on Windows) emits 'error', which unheard would end DSH; it
+        // is no longer usable then (https://nodejs.org/api/fs.html#event-error), so it stops, as a folder that cannot be watched.
+        watcher.on('error', () => { watcher.close() })
         watcher.unref()
         state.watchers.push(watcher)
       } catch {

@@ -38,6 +38,12 @@ export interface HookSource {
    * failing (see `HookEngine.waitsForSettings`).
    */
   readonly settingsServers?: ReadonlyMap<string, string>
+  /**
+   * The MCP servers its `mcp_tool` handlers call that only work inside their app (`appBinding`, core), with why: the
+   * ledger leaves those out, so while one is not connected its handlers are skipped instead of failing, as for
+   * {@link settingsServers}; one the person started anyway is called (see `HookEngine.waitsForApp`).
+   */
+  readonly appServers?: ReadonlyMap<string, string>
 }
 
 /** One handler run, reported to the evidence ledger. */

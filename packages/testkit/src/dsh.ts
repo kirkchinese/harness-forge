@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { agentPlanePatch, parseEvents, type HeadlessEvent } from './helpers.ts'
 import { startScriptedLlm, type MessagesRequest, type Policy } from './mock-llm.ts'
 
-const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 export const FIXTURES = resolve(dirname(fileURLToPath(import.meta.url)), '../fixtures')
 
 /** The loader row of the plugin under test; sessions configure `preload` on it. */
@@ -67,7 +67,7 @@ function run(command: string, args: readonly string[], options: { cwd?: string; 
   })
 }
 
-async function must(command: string, args: readonly string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<Finished> {
+export async function must(command: string, args: readonly string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<Finished> {
   const result = await run(command, args, { timeoutMs: 600_000, ...options })
   if (result.code !== 0) throw new Error(`${command} ${args.join(' ')} failed (${String(result.code)})\n${result.stdout}\n${result.stderr}`)
   return result
@@ -115,7 +115,7 @@ export function profileDir(sandbox: Sandbox): string {
 }
 
 /** The environment of every `dsh` child: the parent's, minus anything that could point at a real DSH. */
-function dshEnv(sandbox: Sandbox, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+export function labEnv(sandbox: Pick<Sandbox, 'root' | 'dshHome' | 'home'>, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(process.env)) {
     if (!/^(DSH_|DEEPSEEK_|CLAUDE_|CODEX_|OPENCODE_|XDG_)/u.test(key)) env[key] = value
@@ -134,7 +134,7 @@ function dshEnv(sandbox: Sandbox, extra: NodeJS.ProcessEnv = {}): NodeJS.Process
 }
 
 /** Build core and plugin, pack both and the lab plugin into `<sandbox>/tarballs`. */
-export async function packAll(sandbox: Sandbox): Promise<{ core: string; plugin: string; lab: string }> {
+export async function packAll(sandbox: Pick<Sandbox, 'root'>): Promise<{ core: string; plugin: string; lab: string }> {
   const filters = ['@kirkchinese/harness-forge-core', '@kirkchinese/harness-forge']
   await must('pnpm', ['--filter', filters[0]!, 'build'])
   await must('pnpm', ['--filter', filters[1]!, 'build'])
@@ -170,18 +170,42 @@ function webBundle(): string {
  * own cordis.patch.yml inserts every row), and the Web agent plane over it.
  */
 export async function createProfile(sandbox: Sandbox, tarballs: { core: string; plugin: string; lab: string }): Promise<void> {
-  const env = dshEnv(sandbox)
+  await createEmptyProfile(sandbox, `overrides:\n  '@kirkchinese/harness-forge-core': 'file:${tarballs.core}'\n`)
+  await must('dsh', ['plugin', '--profile', PROFILE, 'add', tarballs.core, tarballs.plugin, tarballs.lab], { env: labEnv(sandbox) })
+  writeAgentPlane(sandbox)
+}
+
+/**
+ * The profile's directory with the shipped headless template and a `pnpm-workspace.yaml` that carries `overrides` (the
+ * packed core stands in for an unpublished release; none for a published one), before any plugin is added.
+ */
+export async function createEmptyProfile(sandbox: Pick<Sandbox, 'root' | 'dshHome' | 'home'>, overrides = ''): Promise<void> {
+  const env = labEnv(sandbox)
   await must('dsh', ['--profile', PROFILE, '--from-default-profile', 'headless', '--dump-config'], { env, timeoutMs: 120_000 })
   const dir = join(sandbox.dshHome, 'profiles', PROFILE)
   // The plugin depends on its core by version; the packed core stands in for the unpublished release.
-  writeFileSync(join(dir, 'pnpm-workspace.yaml'), `packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n\noverrides:\n  '@kirkchinese/harness-forge-core': 'file:${tarballs.core}'\n`)
-  await must('dsh', ['plugin', '--profile', PROFILE, 'add', tarballs.core, tarballs.plugin, tarballs.lab], { env })
+  writeFileSync(join(dir, 'pnpm-workspace.yaml'), `packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n${overrides === '' ? '' : `\n${overrides}`}`)
+}
 
+/** The Web agent plane over the profile: the patches every session passes (`agent-plane.json`). */
+export function writeAgentPlane(sandbox: Pick<Sandbox, 'root'>): void {
   const bundle = webBundle()
   writeFileSync(join(sandbox.root, 'agent-plane.patch.yml'), agentPlanePatch(readFileSync(join(bundle, 'cordis.patch.yml'), 'utf8'), WEB_ONLY_ROWS))
   const manifest = JSON.parse(readFileSync(join(bundle, 'package.json'), 'utf8')) as { dsh?: { bundle?: { patch?: string | string[] } } }
   const presets = [manifest.dsh?.bundle?.patch ?? []].flat().filter(path => path.includes('presets/')).map(path => join(bundle, path))
   writeFileSync(join(sandbox.root, 'agent-plane.json'), JSON.stringify([join(sandbox.root, 'agent-plane.patch.yml'), ...presets]))
+}
+
+/** The profile with a published release of the plugin (an npm spec such as `@kirkchinese/harness-forge@0.6.5`) in place of this build. */
+export async function installPublished(sandbox: Pick<Sandbox, 'root' | 'dshHome' | 'home'>, spec: string): Promise<void> {
+  const out = join(sandbox.root, 'tarballs')
+  mkdirSync(out, { recursive: true })
+  await must('pnpm', ['pack', '--pack-destination', out], { cwd: join(REPO, 'packages/testkit/lab-plugin') })
+  const lab = readdirSync(out).find(file => file.startsWith('kirkchinese-dsh-harness-e2e-lab'))
+  if (lab === undefined) throw new Error(`no lab tarball in ${out}`)
+  await createEmptyProfile(sandbox)
+  await must('dsh', ['plugin', '--profile', PROFILE, 'add', spec, join(out, lab)], { env: labEnv(sandbox), timeoutMs: 600_000 })
+  writeAgentPlane(sandbox)
 }
 
 /** What one headless session produced. */
@@ -229,7 +253,7 @@ export async function runSession(sandbox: Sandbox, spec: SessionSpec): Promise<S
     ], {
       cwd,
       timeoutMs: spec.timeoutMs ?? 180_000,
-      env: dshEnv(sandbox, { DEEPSEEK_BASE_URL: llm.baseURL, DEEPSEEK_API_KEY: 'e2e', GIT_CEILING_DIRECTORIES: dirname(cwd) }),
+      env: labEnv(sandbox, { DEEPSEEK_BASE_URL: llm.baseURL, DEEPSEEK_API_KEY: 'e2e', GIT_CEILING_DIRECTORIES: dirname(cwd) }),
     })
     const session = { exitCode: result.code, events: parseEvents(result.stdout), stderr: result.stderr, requests: [...llm.requests], cwd }
     // Kept with the sandbox (E2E_KEEP=1) for inspecting a failure.

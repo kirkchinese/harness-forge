@@ -43,7 +43,43 @@ pnpm e2e            # every check
 pnpm e2e hook       # checks whose name contains "hook"
 ```
 
-It boots the `dsh` on `PATH` in a sandbox (its own `DSH_HOME` and `HOME`; your real setup is not touched), installs the packed plugin, and drives headless sessions with a scripted model and in-repo fixtures: no model key and no third-party downloads. It checks skills, commands, agents, hooks, MCP, a `~/.claude` setup, a Codex plugin, instruction files and session import. CI ([`e2e.yml`](../../.github/workflows/e2e.yml)) runs it on DSH 0.2.2-rc.5 and 0.2.2-rc.3. See [`packages/testkit`](../../packages/testkit/README.md) for the options and how to debug a failure.
+It boots the `dsh` on `PATH` in a sandbox (its own `DSH_HOME` and `HOME`; your real setup is not touched), installs the packed plugin, and drives headless sessions with a scripted model and in-repo fixtures: no model key and no third-party downloads. It checks skills, commands, agents, hooks, MCP, a `~/.claude` setup, a Codex plugin, instruction files and session import. CI ([`e2e.yml`](../../.github/workflows/e2e.yml)) runs it on DSH 0.4.0-rc.1, 0.3.0-rc.5, 0.2.2-rc.5 and 0.2.2-rc.3. See [`packages/testkit`](../../packages/testkit/README.md) for the options and how to debug a failure.
+
+## Live matrix
+
+```sh
+pnpm live                                   # every plugin of the list (about 70) on the `dsh` on PATH
+pnpm live --only superpowers,zotero         # names containing the text
+pnpm live --harness codex --out result.md   # one harness; write the tables to a file
+pnpm live --failed-from <root>/results.json # only what did not fully work in an earlier run
+pnpm live --path ./my-plugin                # a plugin of your own (copied into the run's root; its code may run)
+pnpm live --report-only --out result.md     # the tables again from what earlier runs stored
+```
+
+Where the e2e test uses our own fixtures, this installs real plugins one after another into one profile (anthropics/claude-plugins-official, superpowers, claude-hud, openai/plugins, npm packages for OpenCode, Gemini CLI extensions) and exercises each part through the scripted model, in three headless sessions per plugin: install through the Remote methods the pages call and read the overview and diagnostics; load every skill, run every command with an argument, delegate once to an agent, raise the hook events with harmless tool calls, call an MCP tool; remove it and look for what is left. What a hook, a skill or a command did is read from the session log, not from the plugin's own report. The list is `subjects()` in [`live-matrix.ts`](../../packages/testkit/src/live-matrix.ts); the checkouts it installs from are read from `~/.cache/hf-uilab/src` and `~/.cache/hf-live-src`.
+
+Third-party code runs only in a Docker container (`python:3.12-slim` with the host's `/usr` and toolchain mounted read-only): the real home is not mounted, only the run's root is writable, and the environment is built from nothing, not from yours. Hook scripts and other plugin code run only for plugins marked `code`, MCP servers only for plugins marked `mcp` (an allow list in the source); for the others the matching Forge row (`harness-forge-hooks`, `-mods`, `-opencode`, `-mcp`) is switched off in the loader patch, so those parts wait as `inactive`. A run takes about half an hour; the state of every plugin is also kept as `<root>/results/<name>.json`.
+
+## Upgrade matrix
+
+```sh
+pnpm live --upgrade-from 0.6.5                                          # a released Harness Forge, then this build over it, then back
+pnpm live --upgrade-from 0.6.5 --dsh 0.3.0-rc.5 --dsh-to 0.4.0-rc.1     # and the same with DSH going up as well
+pnpm live --upgrade-from 0.6.5 --phase upgrade --phase after            # only these phases of the world already built (`name` or `name:tag`)
+```
+
+What a person lives when they update. It builds a home that someone who used every harness before DSH would have (Claude Code with a dozen plugins, a status line, its own skills, commands, agents, hooks and MCP servers; Codex with two plugins and its own; an OpenCode plugin from npm whose skills repeat a name; a Gemini CLI extension; a project with its own `.claude`), installs the published `@kirkchinese/harness-forge@<version>` from npm into a profile, migrates everything with it, switches parts off, saves a `userConfig` option (one sensitive), trusts a project and removes one default discovery folder. A session then uses a skill, a command, a hook and an MCP tool, and everything a person can read in Harness Forge is captured (`captures/before.json`). This build is then installed over the profile as `dsh plugin add <tarball>` does, the same session runs again, and the two captures are compared (`report-before-after.txt`): migrated plugins and parts with their state, what was switched off, options, trust, discovery folders, data folders, the tool names the model sees, the skill catalog, hooks that ran. The story goes on with the old release over the new profile (`before-rollback`: it must start and keep the ledger and the settings), the new build again with the harnesses' own changes (a plugin updated, uninstalled and switched off in Claude Code; `after-changes`), a Remove and a migration again, and, with `--dsh-to`, the whole upgrade once more with DSH going up too.
+
+The profile is built and upgraded on the host; every session runs in the box of the live matrix, because the plugins of the world run their hooks and MCP servers. The home is made by [`upgrade-world.ts`](../../packages/testkit/src/upgrade-world.ts) from the checkouts the live matrix reads, and the story is [`upgrade-matrix.ts`](../../packages/testkit/src/upgrade-matrix.ts). The world is `~/.cache/hf-upg/world` (about 250 MB; `--root` moves it) and needs the network for the OpenCode plugin. Not covered: continuing a session of the old release (DSH's one-shot runner cannot compose the old session's agent preset), and a profile whose credential store holds a sensitive option (the headless profile of this tool keeps it in `secrets.json`).
+
+## Language servers, live
+
+```sh
+pnpm build
+pnpm lsp:live       # pnpm lsp:live --rebuild builds the image again
+```
+
+Opt-in, because it needs Docker and, the first time, the network: it checks the LSP row's own client (`packages/plugin/lib/lsp`) against real typescript-language-server and pyright from npm, in the image [`packages/testkit/lsp-live/Dockerfile`](../../packages/testkit/lsp-live/Dockerfile) (`node:22-bookworm-slim`). [`check.mjs`](../../packages/testkit/lsp-live/check.mjs) writes a small project to a temporary folder and asks for a definition, references, hover, symbols and the call hierarchy, checks the new problems after an edit in TypeScript and Python, the message for a program that is not installed, and that idle servers stop. The container runs as you, without a network, with this checkout read-only and only the temporary project writable. Run it after changing `packages/plugin/src/lsp`.
 
 ## Real plugin corpus check
 
@@ -89,10 +125,10 @@ The quickest way to see a change in a real DSH is `E2E_KEEP=1 pnpm e2e`, which k
 
 A dialect is a harness whose plugins Harness Forge reads.
 
-1. **core: write the dialect.** Add `packages/core/src/dialects/<id>/index.ts` exporting a `Dialect` (`src/dialects/types.ts`): its `id` and `label`, the `markers` that tell its plugin roots (a manifest, a bare layout, or a common-format fallback), and `scan`, which maps each part onto the component model (skills, commands, agents, hooks, MCP, settings, code, UI). Anything without a mapping becomes an `other` component, so it shows up as a gap. If its plugins fit an existing layout, `scan` can call `scanPlugin` (`src/manifest.ts`), with a `manifest` override when the folder has none; add a new convention to `ManifestKind` (`src/types.ts`). Optional members give where it installs plugins (`discoveryRoots`), the user's own assets (`user`), the plugins it records (`harnessPlugins`), project assets (`projectAssets`) and a session source (`sessions`).
+1. **core: write the dialect.** Add `packages/core/src/dialects/<id>/index.ts` exporting a `Dialect` (`src/dialects/types.ts`): its `id` and `label`, the `markers` that tell its plugin roots (a manifest, a bare layout, or a common-format fallback), and `scan`, which maps each part onto the component model (skills, commands, agents, hooks, MCP, settings, code, UI). Anything without a mapping becomes an `other` component, so it shows up as a gap. If its plugins fit an existing layout, `scan` can call `scanPlugin` (`src/manifest.ts`), with a `manifest` override when the folder has none; add a new convention to `ManifestKind` (`src/types.ts`). Optional members give where it installs plugins (`discoveryRoots`), the user's own assets (`user`), the plugins it records (`harnessPlugins`), project assets (`projectAssets`) and a session source (`sessions`). Its layout goes in `src/dialects/layout-contract.ts`: one rule per part with the doc URL it follows (`undocumented` says why where the docs are silent), and `unmapped` for what the harness reads that DSH cannot use. A person's own folder in the dialect's plugin shapes can be read with `scanUserFolder`, and an install folder listed with `installedIn` (`src/dialects/user-folder.ts`).
 2. **core: register it.** Add it to the list in `src/dialects/registry.ts` (built in) or call `registerDialect` (from outside). Discovery, `detectSource`, `scanRoot`, the ledger, the model tools and the workbench pick it up from the registry.
 3. **core: assess it.** If it has parts DSH cannot run, make sure `collectGaps` (`src/assess.ts`) reports them with a clear summary.
-4. **plugin: run what differs.** If its hooks use their own tool names, add a dialect to `src/hooks/vocabulary.ts`. If it has a code runtime, it needs a mount kind and a row (below).
+4. **plugin: run what differs.** Add the variables its plugins' parts get to `src/shared/plugin-environment.ts`, and its name and the wording of its gaps to `HARNESS_NAMES` and `UNMAPPED_REASONS` in `src/client/shared.tsx` (with `locale/en.json` and `zh.json`). If its hooks use their own tool names, add a dialect to `src/hooks/vocabulary.ts`. If it has a code runtime, it needs a mount kind and a row (below).
 5. **Sessions (optional).** A session source implements the adapter in `core/src/sessions/adapter.ts` and is offered through the sessions row's API.
 6. **Tests.** Add scanner tests in `packages/core/test` (they build small plugin trees in a temporary directory); for a first-class dialect, also an e2e check with a fixture in `packages/testkit/fixtures`.
 

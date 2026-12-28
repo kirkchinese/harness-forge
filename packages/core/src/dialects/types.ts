@@ -102,6 +102,12 @@ export interface Dialect {
      * Absent: on. Discovery lists them either way.
      */
     enablement?(home: string): UserEnablement
+    /**
+     * Folders these assets read whole, which another dialect may find on its own (Gemini CLI's `~/.gemini/skills`, a
+     * default root of the common skills format): a plugin found at one of them while these assets are listed is
+     * these assets, and is left out so it is not listed (nor migrated) twice.
+     */
+    covers?(home: string): string[]
     /** What the directory lacks when `scan` finds nothing, for the error. */
     readonly emptyMessage: string
   }

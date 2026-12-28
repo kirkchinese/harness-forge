@@ -128,4 +128,11 @@ export class HookBroker {
   rewrite(callId: string, args: Record<string, unknown>): void {
     this.tools.rewrite(callId, args)
   }
+
+  /** The transcript mirror hooks get as `transcript_path`, of a live root session, refreshed to its events. */
+  transcriptPath(sessionId: string): string | undefined {
+    const agent = this.engine.agentOf(sessionId)
+    if (agent === undefined || (agent.session.header.delegationDepth ?? 0) > 0) return undefined
+    return this.engine.transcripts.path(agent.session, this.engine.committedDirectory(agent) ?? agent.session.header.cwd ?? process.cwd())
+  }
 }

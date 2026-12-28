@@ -26,3 +26,7 @@
         skillRoots: []
     - id: harness-forge-workbench
       name: '@kirkchinese/harness-forge/workbench'
+    - id: harness-forge-statusline
+      name: '@kirkchinese/harness-forge/statusline'
+    - id: harness-forge-lsp
+      name: '@kirkchinese/harness-forge/lsp'

@@ -51,6 +51,8 @@ export interface McpToolHandler extends HandlerCommon {
   readonly server: string
   readonly tool: string
   readonly input?: unknown
+  /** Claude Code only: Codex lets "errors, missing servers, and unavailable tools" pass (see `HookEngine.blocksOnFailure`). */
+  readonly onFailure?: 'continue' | 'block'
 }
 
 /** A `type: "prompt"` or `type: "agent"` handler. */
@@ -147,7 +149,15 @@ function parseHandler(value: unknown): HookHandler {
     }
     case 'mcp_tool': {
       if (typeof handler['server'] !== 'string' || typeof handler['tool'] !== 'string') return invalid(common, 'mcp_tool handler needs "server" and "tool"')
-      return { ...common, type, server: handler['server'], tool: handler['tool'], ...('input' in handler ? { input: handler['input'] } : {}) }
+      const onFailure = handler['onFailure']
+      return {
+        ...common,
+        type,
+        server: handler['server'],
+        tool: handler['tool'],
+        ...('input' in handler ? { input: handler['input'] } : {}),
+        ...(onFailure === 'continue' || onFailure === 'block' ? { onFailure } : {}),
+      }
     }
     case 'prompt':
     case 'agent': {

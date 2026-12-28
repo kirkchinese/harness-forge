@@ -30,7 +30,7 @@ export const openCodeDialect: Dialect = {
     anchor: home => join(openCodeConfigDir(home), 'plugins'),
     scan: home => scanOpenCodeUser(home),
     enablement: home => openCodeUserEnablement(home),
-    emptyMessage: 'holds no OpenCode plugin files in plugins/ or plugin/',
+    emptyMessage: 'holds no OpenCode plugin files, agents, commands, skills, MCP servers or rules',
   },
   harnessPlugins: {
     roots: pluginFolders,

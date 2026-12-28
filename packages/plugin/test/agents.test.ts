@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentComponent } from '@kirkchinese/harness-forge-core'
 import type { PresetDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
-import { agentPresetId, agentTools, mountAgentPreset } from '../src/agents/presets.js'
+import { agentPresetId, agentTools, mountAgentPreset, nativeRows } from '../src/agents/presets.js'
 import { apply as applyToolFilter, exclusion } from '../src/presets/tool-filter.js'
 
 const STANDARD = [
@@ -117,6 +117,36 @@ describe('agent tool filter', () => {
     expect(exclusion({ allow: ['read'] }, 'capability_search', {})).toMatch(/not available/u)
     expect(exclusion({ deny: ['mcp__github__*'] }, 'capability_call', { id: 'mcp:github/x' })).toMatch(/not available/u)
   })
+
+  it('refuses a run_code program to an agent with a tool list: its Node calls are no tool calls', () => {
+    expect(exclusion({ allow: ['read'] }, 'run_code', { code: 'await tools.read({ file_path: "a" })' })).toMatch(/not available/u)
+  })
+})
+
+describe('nativeRows', () => {
+  const ROOTS = { setRoot: () => () => {} }
+  const ptcGroup = { id: 'roots', name: 'cordis:group', config: [{ id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' }, { id: 'tool-todo', name: '@deepseek-ai/dsh-tool-todo' }] }
+
+  it('takes the PTC root out, in groups too, and puts the agent on a native root', () => {
+    const rows = nativeRows([{ id: 'persona', name: '@deepseek-ai/dsh-persona' }, { id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' }, ptcGroup] as never, ROOTS)
+    expect(rows).toEqual([
+      { id: 'persona', name: '@deepseek-ai/dsh-persona' },
+      { id: 'roots', name: 'cordis:group', config: [{ id: 'tool-todo', name: '@deepseek-ai/dsh-tool-todo' }] },
+      { id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native' },
+    ])
+  })
+
+  it('takes DSH 0.2.2\'s PTC executor out, where an agent without one calls its tools itself', () => {
+    const rows = [{ id: 'persona', name: '@deepseek-ai/dsh-persona' }, { id: 'tool-executor-ptc', name: '@deepseek-ai/dsh-tool-executor-ptc' }]
+    expect(nativeRows(rows as never, {})).toEqual([{ id: 'persona', name: '@deepseek-ai/dsh-persona' }])
+  })
+
+  it('adds no second native root, and nothing where DSH composes no roots (0.2.2)', () => {
+    const native = [{ id: 'roots', name: 'cordis:group', config: [{ id: 'mine', name: '@deepseek-ai/dsh-tool-registry-native', config: { allow: ['read'] } }] }]
+    expect(nativeRows(native as never, ROOTS)).toEqual(native)
+    const plain = [{ id: 'persona', name: '@deepseek-ai/dsh-persona' }]
+    expect(nativeRows(plain as never, {})).toEqual(plain)
+  })
 })
 
 describe('agentTools', () => {
@@ -130,6 +160,35 @@ describe('agentTools', () => {
       deny: ['write', 'edit'],
       unknown: [],
     })
+  })
+
+  it('lets an agent name LSP, which is registered as `LSP` (Harness Forge\'s) or `lsp` (an adapter\'s)', () => {
+    expect(agentTools(agent({ frontmatter: { tools: 'Read, LSP' } })).allow).toEqual(['read', 'read_image', 'lsp', 'LSP'])
+    expect(agentTools(agent({ frontmatter: { disallowedTools: 'LSP' } })).deny).toEqual(['lsp', 'LSP'])
+    expect(exclusion({ allow: ['read', 'lsp', 'LSP'] }, 'LSP', {})).toBeUndefined()
+    expect(exclusion({ deny: ['lsp', 'LSP'] }, 'LSP', {})).toBe('LSP is not available to this agent')
+  })
+})
+
+describe('agentTools for a Gemini CLI agent', () => {
+  const gemini = (tools: unknown): AgentComponent => agent({ id: 'gemini-cli:ext:agent:auditor', frontmatter: { tools } })
+  const catalog = ['capability_search', 'capability_describe', 'capability_call']
+
+  it('maps Gemini CLI\'s tool names (https://geminicli.com/docs/reference/tools/) to DSH\'s', () => {
+    expect(agentTools(gemini(['read_file', 'grep_search', 'search_file_content', 'run_shell_command', 'replace', 'write_file', 'google_web_search', 'enter_plan_mode']))).toEqual({
+      allow: ['read', 'read_image', 'grep', 'bash', 'pwsh', 'edit', 'write', 'web_search'],
+      unknown: ['enter_plan_mode'],
+    })
+    // Read as Claude Code's, none of them would be known.
+    expect(agentTools(agent({ frontmatter: { tools: ['read_file', 'run_shell_command'] } })).allow).toEqual([])
+  })
+
+  it('reads the wildcards: * filters nothing, mcp_* every MCP tool, mcp_<server>_* one server\'s', () => {
+    expect(agentTools(gemini(['*', 'read_file']))).toEqual({ unknown: [] })
+    expect(agentTools(gemini(['mcp_*'])).allow).toEqual(['mcp__*', ...catalog])
+    expect(agentTools(gemini(['mcp_my-server_*'])).allow).toEqual(['mcp__my-server__*', ...catalog])
+    // A server name may hold "_": every way of reading the entry is allowed, and only a real server matches one.
+    expect(agentTools(gemini(['mcp_git_hub_search'])).allow).toEqual(['mcp__git__hub_search', 'mcp__git_hub__search', ...catalog])
   })
 })
 
@@ -166,6 +225,29 @@ describe('mountAgentPreset', () => {
     await mountAgentPreset(registryContext((value) => { definition = value }), agent({ frontmatter: { tools: 'Nope' } }), 'demo')
     expect(definition?.plugins.map(row => row.id)).toEqual(['persona', 'harness-forge-tool-filter'])
     expect(definition?.plugins.at(-1)).toMatchObject({ config: { allow: [] } })
+  })
+
+  it('puts an agent with a tool list on a native root when the default preset is ptc, and leaves an unrestricted one on it', async () => {
+    const document = `${STANDARD}\n- id: tool-registry-ptc\n  name: '@deepseek-ai/dsh-tool-registry-ptc'\n`
+    const definitions: PresetDefinition[] = []
+    const ctx = {
+      get(name: string) {
+        if (name === 'tools') return { setRoot: () => () => {} }
+        if (name !== 'agentPresets') return undefined
+        return {
+          defaultId: 'ptc',
+          async readDocument() { return { content: document } },
+          async register(definition: PresetDefinition) { definitions.push(definition); return async () => {} },
+        }
+      },
+    } as unknown as Context
+    await mountAgentPreset(ctx, agent(), 'demo')
+    await mountAgentPreset(ctx, agent({ name: 'free', frontmatter: {} }), 'demo')
+    const [listed, free] = definitions.map(definition => definition.plugins.map(row => row.name))
+    expect(listed).toContain('@deepseek-ai/dsh-tool-registry-native')
+    expect(listed).not.toContain('@deepseek-ai/dsh-tool-registry-ptc')
+    expect(free).toContain('@deepseek-ai/dsh-tool-registry-ptc')
+    expect(free).not.toContain('@deepseek-ai/dsh-tool-registry-native')
   })
 
   it('names the profiles that compose presets when the registry is absent', async () => {

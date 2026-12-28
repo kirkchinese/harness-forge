@@ -40,6 +40,7 @@ import {
   SourceIsMarketplaceError,
   inputOfSpec,
   isMarketplaceOnly,
+  marketplaceFilesIn,
   toPosix,
   npmPage,
   pageOfSpec,
@@ -58,7 +59,7 @@ import { removeTree } from '../../shared/remove-tree.js'
 import { messageOf } from '../../shared/util.js'
 import { dependencyNotes, dependencyOf, partOf, type PartReason } from '../../workbench/overview.js'
 import type { HookDependency, OwnSettings } from '../hook-dependency.js'
-import { copyTree, LEFT_OUT_WORDS, treeDigest, type LeftOut, type LinkTable } from './archive.js'
+import { copyTree, LEFT_OUT_WORDS, plainMarketplaceFiles, treeDigest, type LeftOut, type LinkTable } from './archive.js'
 import { adaptable, codePartsOf, type CodePart } from './code-parts.js'
 import { dependenciesOf, RemoteFetcher, type FetchContext, type FetchDeps, type FetchLimits, type NpmDependencies } from './fetch.js'
 
@@ -122,6 +123,8 @@ export interface EntryView {
   readonly unsupported?: string
   /** The installed plugin's id, when this entry of this marketplace source is installed. */
   readonly installed?: string
+  /** The harness of the marketplace file that lists it, which its plugin is read as. */
+  readonly harness: string
 }
 
 /** What opening a pasted source shows. */
@@ -260,16 +263,9 @@ function safeName(value: string): string {
   return kebabCase(value).slice(0, 60) || 'plugin'
 }
 
-function marketplaceHarness(index: MarketplaceIndex): string {
-  return index.manifestPath.replace(/\\/gu, '/').includes('/.agents/plugins/') ? 'codex' : 'claude-code'
-}
-
-/** Find the marketplace manifest of a checkout. */
-function marketplaceIn(dir: string): MarketplaceIndex | undefined {
-  for (const candidate of [join(dir, '.claude-plugin', 'marketplace.json'), join(dir, '.agents', 'plugins', 'marketplace.json')]) {
-    if (existsSync(candidate)) return readMarketplace(candidate)
-  }
-  return undefined
+/** The marketplace of a folder: its marketplace files read together ({@link readMarketplace}); a checkout's without its links. */
+function marketplaceIn(dir: string, files = marketplaceFilesIn(dir)): MarketplaceIndex | undefined {
+  return files.length > 0 ? readMarketplace(dir, files) : undefined
 }
 
 function homePath(path: string): string {
@@ -432,7 +428,7 @@ export class RemotePlugins {
     const opened = await this.load(spec, this.fetcher.context('user', pastedHosts(input)))
     if (opened.index !== undefined) {
       const index = opened.index
-      const harness = marketplaceHarness(index)
+      const harness = index.harness
       if (spec.kind !== 'local' && !this.state.sources.some(source => source.input === input.trim())) {
         this.state.sources.push({ input: input.trim(), name: index.name, harness, addedAt: new Date().toISOString() })
         this.persist()
@@ -499,9 +495,10 @@ export class RemotePlugins {
 
   private entryView(entry: MarketplaceEntry, installed: string | undefined): EntryView {
     const source = entry.source
-    const unsupported = this.problemOf(source)
+    const unsupported = entry.unavailable ?? this.problemOf(source)
     return {
       name: entry.name,
+      harness: entry.harness,
       ...(entry.description !== undefined ? { description: entry.description } : {}),
       ...(entry.version !== undefined ? { version: entry.version } : {}),
       ...(entry.category !== undefined ? { category: entry.category } : {}),
@@ -522,7 +519,7 @@ export class RemotePlugins {
       }
       case 'json': {
         const data = await this.fetcher.json(spec.url, context)
-        return { index: parseMarketplace(data, join(this.root, 'cache', 'none'), spec.url, { filesAvailable: false }) }
+        return { index: parseMarketplace(data, join(this.root, 'cache', 'none'), spec.url, { filesAvailable: false, url: spec.url }) }
       }
       case 'npm': {
         const found = await this.fetcher.npmLatest(spec, context)
@@ -533,7 +530,7 @@ export class RemotePlugins {
       case 'git': {
         const { dir, sha: at, links } = await this.fetcher.checkout(spec, context, sha)
         const base = RemoteFetcher.inside(dir, spec.subpath, links)
-        const index = marketplaceIn(base)
+        const index = marketplaceIn(base, plainMarketplaceFiles(base, links))
         if (index !== undefined) return { index, revision: at, checkout: base, links }
         const harness = detectSource(base)
         return { name: spec.subpath !== undefined ? basename(spec.subpath) : spec.github?.repo ?? basename(spec.url).replace(/\.git$/u, ''), harness, revision: at, checkout: base }
@@ -590,8 +587,9 @@ export class RemotePlugins {
         }
       }
       // Nothing in it is a part (a README, a repository of something else): refused before anything is shown or staged.
-      // A source that is itself a marketplace is one to open, not a plugin with nothing in it.
-      if (plugin.components.length === 0) throw isMarketplaceOnly(candidate.root, 0) ? new SourceIsMarketplaceError(candidate.source, candidate.open) : new NoPartsError(candidate.source)
+      // A source that is itself a marketplace is one to open, not a plugin with nothing in it. One whose manifest was read
+      // is a plugin its author shipped empty (a Cursor plugin of a manifest and a logo), said as such.
+      if (plugin.components.length === 0) throw isMarketplaceOnly(candidate.root, 0) ? new SourceIsMarketplaceError(candidate.source, candidate.open) : new NoPartsError(candidate.source, isManifestFile(plugin.ref.manifestPath) ? plugin.displayName ?? plugin.name : undefined)
       const after = before !== undefined ? partDigests(plugin) : undefined
       const token = randomBytes(16).toString('hex')
       const base = checked ?? (replacing === undefined ? undefined : baseOf(replacing))
@@ -891,8 +889,9 @@ export class RemotePlugins {
     const entry = index.entries.find(item => item.name === origin.entry)
     if (entry === undefined) throw new HarnessError('entry-not-found', `marketplace ${index.name} has no plugin "${origin.entry}"`)
     const resolvedOrigin: RemoteOrigin = { kind: 'marketplace', marketplace: origin.marketplace, marketIdentity, marketplaceName: index.name, entry: entry.name }
+    if (entry.unavailable !== undefined) throw new HarnessError('unsupported-source', `${entry.name}: ${entry.unavailable}`)
     const identity = this.entryIdentity(marketIdentity, index, entry)
-    const dialect = marketplaceHarness(index)
+    const dialect = entry.harness
     const page = pageOfSpec(marketSpec)
     const market = revision !== undefined ? { marketRevision: revision } : {}
     if (entry.source.kind === 'path' && entry.source.path !== undefined) {
@@ -1075,5 +1074,14 @@ export class RemotePlugins {
       const newest = checkouts.filter(item => !basename(item.path).startsWith('.tmp-')).sort((a, b) => b.at - a.at)[0]
       for (const item of checkouts) if (item !== newest) removeLeftover(item.path)
     }
+  }
+}
+
+/** Whether a plugin's manifest is a file that was read, not the place one would be. */
+function isManifestFile(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
   }
 }

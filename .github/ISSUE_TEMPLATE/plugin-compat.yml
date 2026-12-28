@@ -32,7 +32,7 @@ body:
     id: shown
     attributes:
       label: What Harness Forge shows / Harness Forge 显示什么
-      description: "What **Discover & migrate** or **Migrated** shows for this plugin (working, partly working, not possible, and the reason). A screenshot helps. / 这个插件在 **发现与迁移** 或 **已迁移** 里的显示（可用、部分可用、无法使用及原因）。可以附截图。"
+      description: "What the plugin's page in Harness Forge shows (working, partly working, not possible, and the reason). A screenshot helps. / 这个插件在 插件页（可用、部分可用、无法使用及原因）。可以附截图。"
     validations:
       required: true
   - type: textarea
@@ -46,13 +46,13 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostics / 诊断
-      description: "The text under **More › Diagnostics** in Harness Forge, including **Technical details**. / Harness Forge 里 **更多 › 诊断** 的文字，包括 **技术细节**。"
+      description: "The report **Diagnostics** copies for you in Harness Forge. / Harness Forge 的 **诊断** 页给你复制的报告。"
       render: text
   - type: input
     id: versions
     attributes:
       label: DSH and Harness Forge versions / DSH 和 Harness Forge 版本
-      placeholder: "DSH 0.2.2-rc.5, Harness Forge 0.5.1"
+      placeholder: "DSH 0.4.0-rc.1, Harness Forge 0.7.0"
     validations:
       required: true
   - type: input

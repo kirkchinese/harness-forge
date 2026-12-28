@@ -12,7 +12,7 @@
  */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
-import { runProcess, type ProcessOutcome } from './process.js'
+import { runProcess, type Handover, type ProcessOutcome } from './process.js'
 import { childBaseEnv } from '../shared/child-env.js'
 
 /** How one process runs. */
@@ -22,6 +22,8 @@ export interface RunOptions {
   readonly stdin?: string
   readonly timeoutMs?: number
   readonly signal?: AbortSignal
+  /** How the run may move to the background on its first stdout line. */
+  readonly handover?: Handover
 }
 
 /** The executors foreign code runs with. */
@@ -43,7 +45,7 @@ export interface ForeignShell {
 /** Locate the POSIX shell foreign hooks expect. */
 export function findPosixShell(env: NodeJS.ProcessEnv = process.env): { shell: string; pathPrefix: string[] } | undefined {
   if (process.platform !== 'win32') {
-    // Claude Code runs hooks with bash; `/bin/sh` is dash on Debian and Ubuntu, which rejects bash syntax.
+    // Bash, though Claude Code's docs now say `sh -c`: bash runs what sh runs, and plugins ship bashisms that dash (`/bin/sh` on Debian and Ubuntu) rejects.
     const bash = ['/bin/bash', ...pathEntries(env).map(entry => join(entry, 'bash'))].find(candidate => existsSync(candidate))
     return { shell: bash ?? '/bin/sh', pathPrefix: [] }
   }
@@ -136,6 +138,7 @@ export function createForeignShell(shimRoot?: string, onLeftover?: (path: string
     ...(onLeftover !== undefined ? { onLeftover } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    ...(options.handover !== undefined ? { handover: options.handover } : {}),
   })
   return {
     ...(posix !== undefined ? { bash: posix.shell } : {}),

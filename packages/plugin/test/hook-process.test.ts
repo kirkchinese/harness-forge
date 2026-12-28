@@ -65,6 +65,45 @@ describe('runProcess cancellation', () => {
     expect(alive(pid)).toBe(false)
   })
 
+  it('a handover moves the run on its first non-empty line: the spec\'s signal no longer ends it, the accepted timeout does', async () => {
+    const event = new AbortController()
+    const lifetime = new AbortController()
+    const lines: string[] = []
+    let moved = false
+    const script = 'process.stdout.write("\\n  first line  \\nsecond\\n"); setTimeout(() => {}, 60000)'
+    const running = runProcess({
+      file: process.execPath,
+      args: ['-e', script],
+      cwd: tmpdir(),
+      env: process.env,
+      stdin: '',
+      timeoutMs: 60_000,
+      signal: event.signal,
+      handover: { accept: (line) => { lines.push(line); return { timeoutMs: 500 } }, signal: lifetime.signal, moved: () => { moved = true } },
+    })
+    await waitFor(() => moved)
+    event.abort()
+    const outcome = await running
+    expect(lines).toEqual(['first line'])
+    expect(outcome).toMatchObject({ timedOut: true, cancelled: false, timeoutMs: 500, stdout: '\n  first line  \nsecond\n' })
+  })
+
+  it('a handover that does not accept the line leaves the run as it was', async () => {
+    const event = new AbortController()
+    const running = runProcess({
+      file: process.execPath,
+      args: ['-e', 'process.stdout.write("not it\\n"); setTimeout(() => {}, 60000)'],
+      cwd: tmpdir(),
+      env: process.env,
+      stdin: '',
+      signal: event.signal,
+      handover: { accept: () => undefined, signal: new AbortController().signal, moved: () => { throw new Error('not moved') } },
+    })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    event.abort()
+    expect(await running).toMatchObject({ cancelled: true })
+  })
+
   it('a hook that finishes by itself is left alone: its exit code is reported', async () => {
     const outcome = await runProcess({ file: process.execPath, args: ['-e', 'process.stdout.write("done"); process.exit(3)'], cwd: tmpdir(), env: process.env, stdin: '', timeoutMs: 10_000 })
     expect(outcome).toMatchObject({ exitCode: 3, stdout: 'done', timedOut: false, cancelled: false })

@@ -43,7 +43,43 @@ pnpm e2e            # 全部检查
 pnpm e2e hook       # 名字含 "hook" 的检查
 ```
 
-它在沙箱里（独立的 `DSH_HOME` 和 `HOME`，不碰你真实的设置）启动 `PATH` 上的 `dsh`，安装打包好的插件，用脚本化的模型和仓库内的测试夹具驱动无界面会话：不需要模型密钥，也不下载第三方插件。检查项包括技能、命令、智能体、hook、MCP、`~/.claude` 设置、Codex 插件、指令文件和会话导入。CI（[`e2e.yml`](../../.github/workflows/e2e.yml)）在 DSH 0.2.2-rc.5 和 0.2.2-rc.3 上运行。选项和排查方法见 [`packages/testkit`](../../packages/testkit/README.md)。
+它在沙箱里（独立的 `DSH_HOME` 和 `HOME`，不碰你真实的设置）启动 `PATH` 上的 `dsh`，安装打包好的插件，用脚本化的模型和仓库内的测试夹具驱动无界面会话：不需要模型密钥，也不下载第三方插件。检查项包括技能、命令、智能体、hook、MCP、`~/.claude` 设置、Codex 插件、指令文件和会话导入。CI（[`e2e.yml`](../../.github/workflows/e2e.yml)）在 DSH 0.4.0-rc.1、0.3.0-rc.5、0.2.2-rc.5 和 0.2.2-rc.3 上运行。选项和排查方法见 [`packages/testkit`](../../packages/testkit/README.md)。
+
+## 真实插件矩阵
+
+```sh
+pnpm live                                   # 清单里的全部插件（约 70 个），用 PATH 上的 `dsh`
+pnpm live --only superpowers,zotero         # 名字含这些文字的插件
+pnpm live --harness codex --out result.md   # 只跑一个 harness；把表格写进文件
+pnpm live --failed-from <root>/results.json # 只重跑上一次没有完全通过的
+pnpm live --path ./my-plugin                # 你自己的插件（复制进这次运行的根目录；它的代码会运行）
+pnpm live --report-only --out result.md     # 用之前运行存下的结果重新生成表格
+```
+
+端到端测试用我们自己的 fixture，而这个工具把真实插件（anthropics/claude-plugins-official、superpowers、claude-hud、openai/plugins、OpenCode 的 npm 包、Gemini CLI 扩展）一个接一个装进同一个 profile，并用脚本化模型逐个部件检查，每个插件三个无头会话：先走页面调用的 Remote 方法安装，读概览和诊断；再加载每个技能、带参数运行每条命令、委派一次智能体、用无害的工具调用触发各个 hook 事件、调用一个 MCP 工具；最后移除并查看有什么残留。hook、技能和命令做了什么，读自会话日志，而不是插件自己的报告。清单是 [`live-matrix.ts`](../../packages/testkit/src/live-matrix.ts) 里的 `subjects()`；安装用的检出目录读自 `~/.cache/hf-uilab/src` 和 `~/.cache/hf-live-src`。
+
+第三方代码只在 Docker 容器里运行（`python:3.12-slim`，只读挂入宿主的 `/usr` 和工具链）：真实的主目录不挂载，只有这次运行的根目录可写，环境变量从零构造，不继承你的。只有标了 `code` 的插件才运行 hook 脚本和其他插件代码，只有标了 `mcp` 的插件才启动 MCP 服务器（所有者的允许名单）；其余插件在加载器补丁里关掉对应的 Forge 行（`harness-forge-hooks`、`-mods`、`-opencode`、`-mcp`），这些部件就以 `inactive` 等待。一次完整运行约半小时；每个插件的结果另存为 `<root>/results/<name>.json`。
+
+## 升级矩阵
+
+```sh
+pnpm live --upgrade-from 0.6.5                                          # 先用已发布的 Harness Forge，再换成当前构建，再退回去
+pnpm live --upgrade-from 0.6.5 --dsh 0.3.0-rc.5 --dsh-to 0.4.0-rc.1     # 同样的事，DSH 也一起升级
+pnpm live --upgrade-from 0.6.5 --phase upgrade --phase after            # 只跑已建好的世界里的这几个阶段（`name` 或 `name:tag`）
+```
+
+这是用户更新时会经历的事。它先造出一个在 DSH 之前用过各个 harness 的人会有的主目录（Claude Code 装了十来个插件，有状态栏，有自己的技能、命令、智能体、hook 和 MCP 服务器；Codex 有两个插件和自己的内容；一个来自 npm、技能名有重复的 OpenCode 插件；一个 Gemini CLI 扩展；一个有自己 `.claude` 的项目），把 npm 上已发布的 `@kirkchinese/harness-forge@<版本>` 装进一个 profile，用它迁移全部内容，关掉几个部件，保存一个 `userConfig` 选项（其中一个是敏感的），信任一个项目，并删掉一个默认发现目录。随后用一个会话用到技能、命令、hook 和 MCP 工具，并把人在 Harness Forge 里能读到的一切记成快照（`captures/before.json`）。接着像 `dsh plugin add <tarball>` 那样把当前构建装到这个 profile 上，再跑同一个会话，对比两份快照（`report-before-after.txt`）：迁移过的插件和部件及其状态、被关掉的部件、选项、信任、发现目录、数据目录、模型看到的工具名、技能目录、运行过的 hook。故事接着往下：旧版本装回新 profile（`before-rollback`：必须能启动，台账和设置不能丢）；再装当前构建，并让 harness 自己发生变化（Claude Code 里一个插件更新、一个被卸载、一个被关掉；`after-changes`）；移除一个插件再迁移一次；加上 `--dsh-to` 时，DSH 也一起升级，把整个升级再做一遍。
+
+profile 在宿主上建立和升级；所有会话都在实时矩阵的容器里运行，因为这个世界里的插件会运行它们的 hook 和 MCP 服务器。主目录由 [`upgrade-world.ts`](../../packages/testkit/src/upgrade-world.ts) 用实时矩阵读取的检出目录生成，故事在 [`upgrade-matrix.ts`](../../packages/testkit/src/upgrade-matrix.ts)。世界放在 `~/.cache/hf-upg/world`（约 250 MB，可用 `--root` 改位置），OpenCode 插件需要联网。没有覆盖的：继续旧版本的会话（DSH 的一次性运行器无法组合旧会话的智能体预设），以及凭据库里存着敏感选项的 profile（这个工具的无头 profile 把它放在 `secrets.json`）。
+
+## 真实语言服务器检查
+
+```sh
+pnpm build
+pnpm lsp:live       # pnpm lsp:live --rebuild 会重新构建镜像
+```
+
+这一步需要 Docker，第一次运行还要联网，所以不在默认测试里，要手动运行：它用 npm 上真实的 typescript-language-server 和 pyright 检查 LSP 行自己的客户端（`packages/plugin/lib/lsp`），镜像见 [`packages/testkit/lsp-live/Dockerfile`](../../packages/testkit/lsp-live/Dockerfile)（`node:22-bookworm-slim`）。[`check.mjs`](../../packages/testkit/lsp-live/check.mjs) 在临时文件夹里写一个小项目，依次请求定义、引用、悬停信息、符号和调用层级，检查 TypeScript 和 Python 文件编辑后报告的新问题、程序没装时的提示，以及空闲的服务器会停掉。容器以你的用户身份运行，不联网，本仓库只读挂载，只有临时项目可写。改了 `packages/plugin/src/lsp` 之后跑一次。
 
 ## 真实插件语料检查
 
@@ -89,10 +125,10 @@ node scripts/corpus-check.mjs --external none --source chrome-devtools   # 快�
 
 方言指 Harness Forge 能读取其插件的一种工具。
 
-1. **core：编写方言。** 新建 `packages/core/src/dialects/<id>/index.ts`，导出一个 `Dialect`（`src/dialects/types.ts`）：它的 `id` 和 `label`、识别其插件根目录的 `markers`（清单、无清单的目录结构或通用格式兜底），以及 `scan`：把各部分映射到组件模型（技能、命令、智能体、hook、MCP、设置、代码、界面）。没有映射的成为 `other` 组件，从而显示为缺口。如果它的插件符合已有布局，`scan` 可以调用 `scanPlugin`（`src/manifest.ts`），文件夹没有清单时传入 `manifest` 覆盖；新的约定加进 `ManifestKind`（`src/types.ts`）。可选成员给出它安装插件的位置（`discoveryRoots`）、用户自己的资产（`user`）、它记录的插件（`harnessPlugins`）、项目资产（`projectAssets`）和会话来源（`sessions`）。
+1. **core：编写方言。** 新建 `packages/core/src/dialects/<id>/index.ts`，导出一个 `Dialect`（`src/dialects/types.ts`）：它的 `id` 和 `label`、识别其插件根目录的 `markers`（清单、无清单的目录结构或通用格式兜底），以及 `scan`：把各部分映射到组件模型（技能、命令、智能体、hook、MCP、设置、代码、界面）。没有映射的成为 `other` 组件，从而显示为缺口。如果它的插件符合已有布局，`scan` 可以调用 `scanPlugin`（`src/manifest.ts`），文件夹没有清单时传入 `manifest` 覆盖；新的约定加进 `ManifestKind`（`src/types.ts`）。可选成员给出它安装插件的位置（`discoveryRoots`）、用户自己的资产（`user`）、它记录的插件（`harnessPlugins`）、项目资产（`projectAssets`）和会话来源（`sessions`）。布局写进 `src/dialects/layout-contract.ts`：每个部分一条规则，附上所依据的文档链接（文档没写的地方用 `undocumented` 说明为什么这样定），原工具会读但 DSH 用不了的内容写进 `unmapped`。用户自己的文件夹如果沿用该方言的插件结构，可以用 `scanUserFolder` 读取；安装目录可以用 `installedIn` 列出（都在 `src/dialects/user-folder.ts`）。
 2. **core：注册。** 内置方言加进 `src/dialects/registry.ts` 的列表，外部的调用 `registerDialect`。发现、`detectSource`、`scanRoot`、账本、模型工具和工作台都从注册表取用。
 3. **core：评估。** 如果它有 DSH 运行不了的部分，确认 `collectGaps`（`src/assess.ts`）会用清楚的说明报告出来。
-4. **plugin：处理不同之处。** 如果它的 hook 使用自己的工具名，在 `src/hooks/vocabulary.ts` 里加一个方言；如果它有代码运行时，需要新的挂载类型和一行（见下）。
+4. **plugin：处理不同之处。** 把它的插件各部分拿到的变量加进 `src/shared/plugin-environment.ts`，把它的名字和缺口说明加进 `src/client/shared.tsx` 的 `HARNESS_NAMES` 与 `UNMAPPED_REASONS`（同时写 `locale/en.json` 和 `zh.json`）。如果它的 hook 使用自己的工具名，在 `src/hooks/vocabulary.ts` 里加一个方言；如果它有代码运行时，需要新的挂载类型和一行（见下）。
 5. **会话（可选）。** 会话来源实现 `core/src/sessions/adapter.ts` 里的适配器接口，并通过会话行的 API 提供。
 6. **测试。** 在 `packages/core/test` 里加扫描测试（测试在临时目录里构造小的插件目录）；一等支持的方言还要在 `packages/testkit/fixtures` 里加夹具和一项端到端检查。
 

@@ -124,6 +124,61 @@ describe('HandlerRunner', () => {
   })
 })
 
+describe('HandlerRunner — prompt and agent hooks', () => {
+  const agent = { options: { provider: 'p', model: 'm' } }
+  /** A runner whose model answers `text`, in one streamed chunk. */
+  const promptRunner = (text: string): HandlerRunner => new HandlerRunner({
+    get: (name: string) => name === 'llm' ? { prepareCall: async () => ({ config: {}, stream: async function* () { yield { type: 'text-delta', text } } }) } : undefined,
+  } as unknown as Context, createForeignShell())
+  /** A runner whose delegated agent ends with `result`; the spec it was started with is kept in `started`. */
+  const agentRunner = (result: Record<string, unknown>, started: Array<Record<string, unknown>> = []): HandlerRunner => new HandlerRunner({
+    get: (name: string) => name === 'subagents' ? { startActivation: async (spec: Record<string, unknown>) => { started.push(spec); return { result: Promise.resolve(result), dispose: async () => {} } } } : undefined,
+  } as unknown as Context, createForeignShell())
+  const ask = (runner: HandlerRunner, type: 'prompt' | 'agent') => runner[type]({ type, prompt: 'Is it safe? $ARGUMENTS' }, request(tempRoot(), { agent }))
+
+  it('makes an answer without {"ok": …} a non-blocking hook error that shows what came back, for both types', async () => {
+    const prose = `I could not decide. ${'x'.repeat(300)}`
+    for (const outcome of [await ask(promptRunner(prose), 'prompt'), await ask(agentRunner({ output: [{ type: 'text', text: prose }] }), 'agent')]) {
+      expect(outcome.verdict).toBeUndefined()
+      expect(outcome.failure?.kind).toBe('output')
+      expect(outcome.failure?.message).toContain(prose.slice(0, 200))
+      expect(outcome.failure?.message).not.toContain(prose.slice(0, 201))
+      // A failure, not a block: the engine blocks on it only where onFailure says so, which these types do not have.
+      expect(decodeRun('PreToolUse', 'claude-code', outcome)).toMatchObject({ failed: true, error: outcome.failure?.message })
+      expect(decodeRun('PreToolUse', 'claude-code', outcome).block).toBeUndefined()
+    }
+    expect((await ask(promptRunner(''), 'prompt')).failure?.message).toMatch(/it answered: \(nothing\)$/u)
+  })
+
+  it('keeps an explicit {"ok": false} a verdict that blocks', async () => {
+    expect((await ask(promptRunner('{"ok": false, "reason": "reads .env"}'), 'prompt')).verdict).toEqual({ ok: false, reason: 'reads .env' })
+    expect((await ask(agentRunner({ output: [{ type: 'text', text: '{"ok": false, "reason": "tests fail"}' }] }), 'agent')).verdict).toEqual({ ok: false, reason: 'tests fail' })
+  })
+
+  it('reads the object in a fenced block, or before or after prose that has braces of its own', async () => {
+    const answers = [
+      'I looked at {config} and the ${HOME} paths.\n```json\n{"ok": true}\n```',
+      'I looked at {config}.\n\n{"ok": false, "reason": "uses } in a string"}',
+      '{"ok": false, "reason": "x"}\nNote: see {y} and `a{b}`.',
+      'Checked {a} then {b}: {"ok": true, "reason": "fine", "detail": {"n": 1}} — done {c}',
+    ]
+    expect(await Promise.all(answers.map(async text => (await ask(promptRunner(text), 'prompt')).verdict))).toEqual([
+      { ok: true },
+      { ok: false, reason: 'uses } in a string' },
+      { ok: false, reason: 'x' },
+      { ok: true, reason: 'fine' },
+    ])
+  })
+
+  it('reads an agent hook on a DSH 0.4 host, which returns no `structured`, from its text, the JSON instruction last in its prompt', async () => {
+    const started: Array<Record<string, unknown>> = []
+    const outcome = await ask(agentRunner({ output: [{ type: 'text', text: 'Ran the tests {all of them}.\n```json\n{"ok": false, "reason": "2 failing"}\n```\nThat is all.' }], stopReason: 'end' }, started), 'agent')
+    expect(outcome.verdict).toEqual({ ok: false, reason: '2 failing' })
+    const prompt = (started[0]?.['prompt'] as Array<{ text: string }>)[0]?.text ?? ''
+    expect(prompt.trimEnd().split('\n').at(-1)).toMatch(/^You evaluate a hook condition .*Respond with only a JSON object/u)
+  })
+})
+
 describe('findPosixShell', () => {
   // `/bin/sh` is dash on Debian and Ubuntu; Claude Code hooks are written for bash (Git Bash on Windows).
   it('prefers bash, so bash syntax in a hook runs', async () => {

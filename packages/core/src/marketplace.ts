@@ -9,6 +9,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { HarnessError } from './contracts.js'
 import { CLAUDE_MARKETPLACE_ENTRY, layoutContract } from './dialects/layout-contract.js'
 import { isFile, isInside, isPlainObject, readJsonObject } from './paths.js'
+import type { SourceId } from './types.js'
 
 /** A marketplace index source kind. */
 export type MarketplaceSourceKind = 'path' | 'git' | 'npm' | 'archive' | 'command' | 'unknown'
@@ -46,15 +47,24 @@ export interface MarketplaceEntry {
   readonly source: MarketplaceSource
   /** The entry as written: with no `plugin.json` of its own, the plugin's manifest (Claude Code's rule). */
   readonly fields: Readonly<Record<string, unknown>>
+  /** The harness of the marketplace file that lists it: its plugin is read as that harness reads it. */
+  readonly harness: SourceId
+  /** Why the harness itself does not offer it here (a Kimi Code entry for another system or client). */
+  readonly unavailable?: string
 }
 
-/** A parsed marketplace index. */
+/** A parsed marketplace index: one file, or every marketplace file of one folder together. */
 export interface MarketplaceIndex {
   readonly name: string
   readonly description?: string
   readonly owner?: string
   readonly root: string
+  /** The file read first; {@link files} lists every one. */
   readonly manifestPath: string
+  /** The harness most of its entries are read as (the first file's on a tie): the marketplace's label. */
+  readonly harness: SourceId
+  /** Each marketplace file read, with its harness, in the order of {@link MARKETPLACE_FILES}. */
+  readonly files: ReadonlyArray<{ readonly harness: SourceId; readonly manifestPath: string }>
   readonly entries: readonly MarketplaceEntry[]
   readonly warnings: readonly string[]
 }
@@ -70,41 +80,117 @@ export class MarketplaceError extends HarnessError {
   }
 }
 
-/** Candidate manifest names, in Claude-then-Codex order. */
-const MANIFESTS = [
-  join('.claude-plugin', 'marketplace.json'),
-  join('.agents', 'plugins', 'marketplace.json'),
-  'marketplace.json',
-] as const
+/** One harness's marketplace file in a repository, with where the harness documents it. */
+export interface MarketplaceFile {
+  readonly harness: SourceId
+  /** Relative to the marketplace root, `/`-separated. */
+  readonly path: string
+  readonly docs: string
+}
 
 /**
- * Read a marketplace index from a directory or a direct manifest path.
+ * The marketplace files a repository may have, one per harness. A folder with several is one marketplace: the
+ * union of their entries by name, the first file in this order listing a name winning it ({@link readMarketplace}).
+ */
+export const MARKETPLACE_FILES: readonly MarketplaceFile[] = [
+  { harness: 'claude-code', path: '.claude-plugin/marketplace.json', docs: 'https://code.claude.com/docs/en/plugins/plugin-marketplaces' },
+  { harness: 'codex', path: '.agents/plugins/marketplace.json', docs: 'https://developers.openai.com/codex/plugins/build' },
+  // "Place it at `.cursor-plugin/marketplace.json` in the repository root" (Multi-plugin repositories); cursor/plugins:
+  // "The root `.cursor-plugin/marketplace.json` lists all plugins".
+  { harness: 'cursor', path: '.cursor-plugin/marketplace.json', docs: 'https://cursor.com/docs/reference/plugins' },
+  // "creating a `marketplace.json` file and saving it to the `.github/plugin/` directory of the repository".
+  { harness: 'copilot-cli', path: '.github/plugin/marketplace.json', docs: 'https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference#marketplacejson' },
+]
+
+/** Kimi Code's catalogue: a JSON file or URL of its own, with no place in a repository ("Custom marketplace JSON"). */
+export const KIMI_MARKETPLACE_DOCS = 'https://www.kimi.com/code/docs/en/kimi-code-cli/customization/plugins.html#custom-marketplace-json'
+
+/** The harness whose marketplace file this is, by its place in the table, or undefined. */
+export function marketplaceFileHarness(manifestPath: string): SourceId | undefined {
+  const normalized = manifestPath.replace(/\\/gu, '/')
+  return MARKETPLACE_FILES.find(file => normalized.endsWith(`/${file.path}`) || normalized === file.path)?.harness
+}
+
+/** The marketplace files a folder has, in table order. */
+export function marketplaceFilesIn(dir: string): Array<{ readonly file: MarketplaceFile; readonly path: string }> {
+  return MARKETPLACE_FILES.map(file => ({ file, path: join(dir, ...file.path.split('/')) })).filter(candidate => isFile(candidate.path))
+}
+
+/**
+ * Read a marketplace index from a directory or a direct manifest path. A directory's marketplace files
+ * ({@link MARKETPLACE_FILES}) are read together; one with none is read from a bare `marketplace.json`.
  * @param path - directory or JSON manifest.
+ * @param files - the directory's marketplace files to read; by default every one it has.
  * @returns parsed index.
  * @throws {MarketplaceError} when no manifest or invalid JSON is found.
  */
-export function readMarketplace(path: string): MarketplaceIndex {
+export function readMarketplace(path: string, files?: ReturnType<typeof marketplaceFilesIn>): MarketplaceIndex {
   const absolute = resolve(path)
-  const manifestPath = isFile(absolute)
-    ? absolute
-    : MANIFESTS.map(candidate => join(absolute, candidate)).find(candidate => isFile(candidate))
-  if (manifestPath === undefined) {
+  if (isFile(absolute)) return readOne(absolute)
+  const found = files ?? marketplaceFilesIn(absolute)
+  if (found.length === 0) {
+    const bare = join(absolute, 'marketplace.json')
+    if (isFile(bare)) return readOne(bare)
     throw new MarketplaceError('manifest-not-found', `no marketplace.json found under ${absolute}`)
   }
+  const [first, ...rest] = found
+  const indexes = [readOne(first!.path, first!.file.harness)]
+  const warnings: string[] = []
+  // A later file that does not parse leaves the others: before it was read at all, the first file was the marketplace.
+  for (const other of rest) {
+    try {
+      indexes.push(readOne(other.path, other.file.harness))
+    } catch (error: unknown) {
+      warnings.push(`${other.file.path} is not read: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  return indexes.length === 1 && warnings.length === 0 ? indexes[0]! : mergeMarketplaces(indexes, warnings)
+}
+
+function readOne(manifestPath: string, harness?: SourceId): MarketplaceIndex {
   const data = readJsonObject(manifestPath)
   if (data === undefined) {
     throw new MarketplaceError('manifest-invalid', `cannot parse marketplace manifest ${manifestPath}`)
   }
-  return parseMarketplace(data, marketplaceRoot(manifestPath), manifestPath)
+  return parseMarketplace(data, marketplaceRoot(manifestPath), manifestPath, harness !== undefined ? { harness } : {})
 }
 
-/** The marketplace root is the directory containing the manifest's owner
- * directory (`.claude-plugin` or `.agents/plugins`), not that directory. */
+/** Several files of one folder as one marketplace: the first file's name and owner, the union of entries by name. */
+function mergeMarketplaces(indexes: readonly MarketplaceIndex[], warnings: readonly string[]): MarketplaceIndex {
+  const first = indexes[0]!
+  const names = new Set<string>()
+  const entries: MarketplaceEntry[] = []
+  for (const index of indexes) {
+    // Two entries of one file with the same name stay as that file has them; another file's entry of a name is left.
+    const own = index.entries.filter(entry => !names.has(entry.name))
+    for (const entry of own) names.add(entry.name)
+    entries.push(...own)
+  }
+  return {
+    ...first,
+    harness: labelOf(entries, first.harness),
+    files: indexes.flatMap(index => index.files),
+    entries,
+    warnings: [...indexes.flatMap(index => index.warnings), ...warnings],
+  }
+}
+
+/** The harness most entries are read as; `fallback` on a tie or with no entries. */
+function labelOf(entries: readonly MarketplaceEntry[], fallback: SourceId): SourceId {
+  const counts = new Map<SourceId, number>()
+  for (const entry of entries) counts.set(entry.harness, (counts.get(entry.harness) ?? 0) + 1)
+  let best = fallback
+  for (const [harness, count] of counts) if (count > (counts.get(best) ?? 0)) best = harness
+  return best
+}
+
+/** The marketplace root is the folder holding the marketplace file's own folder (`.claude-plugin`, `.agents/plugins`, …). */
 function marketplaceRoot(manifestPath: string): string {
   const normalized = manifestPath.replace(/\\/gu, '/')
-  if (normalized.endsWith('/.claude-plugin/marketplace.json')) return dirname(dirname(manifestPath))
-  if (normalized.endsWith('/.agents/plugins/marketplace.json')) return dirname(dirname(dirname(manifestPath)))
-  return dirname(manifestPath)
+  const file = MARKETPLACE_FILES.find(item => normalized.endsWith(`/${item.path}`))
+  let root = dirname(manifestPath)
+  if (file !== undefined) for (let depth = file.path.split('/').length - 1; depth > 0; depth--) root = dirname(root)
+  return root
 }
 
 /** Options of {@link parseMarketplace}. */
@@ -114,6 +200,16 @@ export interface ParseMarketplaceOptions {
    * so its relative entries cannot be installed (Claude Code's rule).
    */
   readonly filesAvailable?: boolean
+  /** The harness whose file it is; by default the one of its place ({@link marketplaceFileHarness}), else Kimi Code's for its catalogue format, else Claude Code. */
+  readonly harness?: SourceId
+  /** The URL a hosted file was fetched from: a Kimi Code entry's relative zip is downloaded from beside it. */
+  readonly url?: string
+}
+
+/** Whether a document is Kimi Code's catalogue: entries named by `id`, not `name` ("Custom marketplace JSON"). */
+function isKimiCatalogue(data: Record<string, unknown>): boolean {
+  const plugins = data['plugins']
+  return Array.isArray(plugins) && plugins.length > 0 && plugins.every(entry => isPlainObject(entry) && typeof entry['id'] === 'string' && entry['name'] === undefined)
 }
 
 /** Parse a marketplace document rooted at `root`. */
@@ -124,6 +220,8 @@ export function parseMarketplace(
   options: ParseMarketplaceOptions = {},
 ): MarketplaceIndex {
   const warnings: string[] = []
+  const kimi = isKimiCatalogue(data)
+  const harness = options.harness ?? marketplaceFileHarness(manifestPath) ?? (kimi ? 'kimi-code' : 'claude-code')
   const name = typeof data['name'] === 'string' && data['name'].trim().length > 0 ? data['name'].trim() : 'unnamed-marketplace'
   const description = typeof data['description'] === 'string'
     ? data['description']
@@ -133,7 +231,14 @@ export function parseMarketplace(
     : undefined
   const metadata = isPlainObject(data['metadata']) ? data['metadata'] : {}
   const pluginRoot = typeof metadata['pluginRoot'] === 'string' ? metadata['pluginRoot'] : undefined
-  const context: SourceContext = { root, warnings, filesAvailable: options.filesAvailable !== false, ...(pluginRoot !== undefined ? { pluginRoot } : {}) }
+  const context: SourceContext = {
+    root,
+    warnings,
+    harness,
+    filesAvailable: options.filesAvailable !== false,
+    ...(pluginRoot !== undefined ? { pluginRoot } : {}),
+    ...(options.url !== undefined ? { url: options.url } : {}),
+  }
   const plugins = data['plugins']
   if (!Array.isArray(plugins)) throw new MarketplaceError('plugins-missing', `marketplace ${name} has no plugins array`)
   const entries: MarketplaceEntry[] = []
@@ -142,32 +247,48 @@ export function parseMarketplace(
       warnings.push(`entry ${index + 1} is not an object`)
       continue
     }
-    const entryName = typeof raw['name'] === 'string' ? raw['name'].trim() : ''
+    const nameKey = kimi ? 'id' : 'name'
+    const entryName = typeof raw[nameKey] === 'string' ? raw[nameKey].trim() : ''
     if (entryName.length === 0) {
-      warnings.push(`entry ${index + 1} has no name`)
+      warnings.push(`entry ${index + 1} has no ${nameKey}`)
       continue
     }
-    const source = parseSource(raw['source'], context, entryName)
+    const source = kimi ? kimiSource(raw['source'], context, entryName) : parseSource(raw['source'], context, entryName)
     if (source === undefined) continue
+    const unavailable = kimi ? kimiUnavailable(raw) : undefined
     entries.push({
       name: entryName,
       ...(typeof raw['description'] === 'string' ? { description: raw['description'] } : {}),
       ...(typeof raw['version'] === 'string' ? { version: raw['version'] } : {}),
       ...(typeof raw['license'] === 'string' ? { license: raw['license'] } : {}),
-      ...(typeof raw['category'] === 'string' ? { category: raw['category'] } : {}),
-      tags: Array.isArray(raw['tags']) ? raw['tags'].filter((tag): tag is string => typeof tag === 'string') : [],
+      ...(typeof raw['category'] === 'string' ? { category: raw['category'] } : kimi && typeof raw['tier'] === 'string' ? { category: raw['tier'] } : {}),
+      tags: (Array.isArray(raw['tags']) ? raw['tags'] : kimi && Array.isArray(raw['keywords']) ? raw['keywords'] : []).filter((tag): tag is string => typeof tag === 'string'),
       source,
       fields: raw,
+      harness,
+      ...(unavailable !== undefined ? { unavailable } : {}),
     })
   }
-  return { name, ...(description !== undefined ? { description } : {}), ...(owner !== undefined ? { owner } : {}), root, manifestPath, entries, warnings }
+  return {
+    name: kimi && name === 'unnamed-marketplace' ? 'kimi-code' : name,
+    ...(description !== undefined ? { description } : {}),
+    ...(owner !== undefined ? { owner } : {}),
+    root,
+    manifestPath,
+    harness,
+    files: [{ harness, manifestPath }],
+    entries,
+    warnings,
+  }
 }
 
 interface SourceContext {
   readonly root: string
   readonly warnings: string[]
+  readonly harness: SourceId
   readonly filesAvailable: boolean
   readonly pluginRoot?: string
+  readonly url?: string
 }
 
 /** A relative entry path inside the marketplace root, or undefined (with a warning) when it leaves it. */
@@ -184,15 +305,38 @@ function insideRoot(declared: string, context: SourceContext, entryName: string,
   return { kind: 'path', path, raw }
 }
 
+/**
+ * A relative path source as the file's harness reads it:
+ * - Cursor: "Path to plugin directory" from the repository root, `metadata.pluginRoot` the "prefix path for all plugin
+ *   sources" (Multi-plugin repositories, https://cursor.com/docs/reference/plugins);
+ * - Copilot CLI: "relative to the root of the repository. It is not necessary to use `./`" (cli-plugin-reference,
+ *   `marketplace.json`), `metadata.pluginRoot` before a bare path as Claude Code has it;
+ * - Claude Code and Codex: `./` and absolute paths from the root; a bare name under `metadata.pluginRoot`
+ *   (Claude Code v2.1.239+).
+ */
+function relativeSource(declared: string, context: SourceContext, entryName: string, raw: unknown): MarketplaceSource | undefined {
+  const bare = !declared.startsWith('.') && !isAbsolute(declared)
+  if (context.harness === 'cursor') return insideRoot(context.pluginRoot !== undefined && !isAbsolute(declared) ? join(context.pluginRoot, declared) : declared, context, entryName, raw)
+  if (context.harness === 'copilot-cli' && bare) return insideRoot(join(context.pluginRoot ?? '.', declared), context, entryName, raw)
+  if (!bare) return insideRoot(declared, context, entryName, raw)
+  if (context.pluginRoot !== undefined && /^[^/\\]+$/u.test(declared)) return insideRoot(join(context.pluginRoot, declared), context, entryName, raw)
+  context.warnings.push(`entry ${entryName} has an unsupported relative source: ${declared}`)
+  return { kind: 'unknown', raw }
+}
+
+/** The folder a `path` names inside a repository: undefined for its root, null (with a warning) when it leaves it. */
+function subpathOf(raw: Record<string, unknown>, context: SourceContext, entryName: string): string | undefined | null {
+  const subpath = typeof raw['path'] === 'string' ? raw['path'].replace(/^\.\//u, '') : undefined
+  if (subpath !== undefined && (subpath.split(/[\\/]/u).includes('..') || isAbsolute(subpath))) {
+    context.warnings.push(`entry ${entryName} source path escapes its repository: ${subpath}`)
+    return null
+  }
+  return subpath !== undefined && subpath.length > 0 && subpath !== '.' ? subpath : undefined
+}
+
 function parseSource(raw: unknown, context: SourceContext, entryName: string): MarketplaceSource | undefined {
   const { warnings } = context
-  if (typeof raw === 'string') {
-    if (raw.startsWith('.') || isAbsolute(raw)) return insideRoot(raw, context, entryName, raw)
-    // A bare name resolves under metadata.pluginRoot (Claude Code v2.1.239+).
-    if (context.pluginRoot !== undefined && /^[^/\\]+$/u.test(raw)) return insideRoot(join(context.pluginRoot, raw), context, entryName, raw)
-    warnings.push(`entry ${entryName} has an unsupported relative source: ${raw}`)
-    return { kind: 'unknown', raw }
-  }
+  if (typeof raw === 'string') return relativeSource(raw, context, entryName, raw)
   if (!isPlainObject(raw)) {
     warnings.push(`entry ${entryName} has no source`)
     return undefined
@@ -204,28 +348,22 @@ function parseSource(raw: unknown, context: SourceContext, entryName: string): M
       warnings.push(`entry ${entryName} local source has no path`)
       return { kind: 'unknown', raw }
     }
-    return insideRoot(declared, context, entryName, raw)
+    return context.harness === 'cursor' || context.harness === 'copilot-cli' ? relativeSource(declared, context, entryName, raw) : insideRoot(declared, context, entryName, raw)
   }
   const pins = {
     ...(typeof raw['ref'] === 'string' ? { ref: raw['ref'] } : {}),
     ...(typeof raw['sha'] === 'string' ? { sha: raw['sha'] } : {}),
   }
-  if (type === 'github') {
-    const repo = typeof raw['repo'] === 'string' ? raw['repo'] : undefined
-    if (repo === undefined) return { kind: 'unknown', raw }
-    return { kind: 'git', url: `https://github.com/${repo}.git`, ...pins, raw }
-  }
-  if (type === 'url' || type === 'git' || type === 'git-subdir') {
-    const url = typeof raw['url'] === 'string' ? raw['url'] : undefined
+  if (type === 'github' || type === 'url' || type === 'git' || type === 'git-subdir') {
+    const url = typeof raw[type === 'github' ? 'repo' : 'url'] === 'string' ? raw[type === 'github' ? 'repo' : 'url'] as string : undefined
     if (url === undefined) return { kind: 'unknown', raw }
-    const subpath = typeof raw['path'] === 'string' ? raw['path'].replace(/^\.\//u, '') : undefined
-    if (subpath !== undefined && (subpath.split(/[\\/]/u).includes('..') || isAbsolute(subpath))) {
-      warnings.push(`entry ${entryName} source path escapes its repository: ${subpath}`)
-      return undefined
-    }
-    // git-subdir takes GitHub owner/repo shorthand; url and git take a full URL.
-    const full = type === 'git-subdir' && /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/u.test(url) ? `https://github.com/${url}.git` : url
-    return { kind: 'git', url: full, ...(subpath !== undefined && subpath.length > 0 && subpath !== '.' ? { subpath } : {}), ...pins, raw }
+    // `path` is the plugin's folder in the repository, for `github` as for `url` (Copilot CLI: `"repo": "owner/repo",
+    // "path": "plugins/my-plugin"`), with the same escape check everywhere.
+    const subpath = subpathOf(raw, context, entryName)
+    if (subpath === null) return undefined
+    // github and git-subdir take GitHub owner/repo shorthand; url and git take a full URL.
+    const full = type === 'github' ? `https://github.com/${url}.git` : type === 'git-subdir' && /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/u.test(url) ? `https://github.com/${url}.git` : url
+    return { kind: 'git', url: full, ...(subpath !== undefined ? { subpath } : {}), ...pins, raw }
   }
   if (type === 'npm') {
     const pkg = typeof raw['package'] === 'string' ? raw['package'] : undefined
@@ -248,6 +386,73 @@ function parseSource(raw: unknown, context: SourceContext, entryName: string): M
   }
   if (type === 'command') return { kind: 'command', raw }
   return { kind: 'unknown', raw }
+}
+
+/**
+ * A Kimi Code catalogue entry's `source`: "local path, zip URL, GitHub or GitLab repository/subdirectory URL, or Git
+ * repository URL" ({@link KIMI_MARKETPLACE_DOCS}), in the forms `/plugins install` documents: GitHub `tree/<ref>[/<path>]`,
+ * `releases/tag/<tag>` and `commit/<sha>`, GitLab `-/tree/<ref>/<path>`, and `#<ref>[:<path>]` after a git URL.
+ */
+function kimiSource(raw: unknown, context: SourceContext, entryName: string): MarketplaceSource | undefined {
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    context.warnings.push(`entry ${entryName} has no source`)
+    return undefined
+  }
+  const declared = raw.trim()
+  if (!/^[a-z][a-z0-9+.-]*:/iu.test(declared) && !/^[\w.-]+@[\w.-]+:/u.test(declared)) {
+    // A zip beside a hosted catalogue is downloaded from beside it (Kimi's own catalogue lists `./official/<id>.zip`).
+    if (/\.zip$/iu.test(declared)) {
+      if (context.url !== undefined && !isAbsolute(declared)) return { kind: 'archive', url: new URL(declared, context.url).href, raw }
+      context.warnings.push(`entry ${entryName} is a zip file in the marketplace's folder, which Harness Forge does not unpack`)
+      return { kind: 'unknown', raw }
+    }
+    return insideRoot(declared, context, entryName, raw)
+  }
+  let url: URL | undefined
+  try {
+    url = new URL(declared)
+  } catch {
+    url = undefined
+  }
+  if (url !== undefined && /\.zip$/iu.test(url.pathname)) return { kind: 'archive', url: url.href, raw }
+  if (url !== undefined && url.hostname === 'github.com') {
+    const [owner, repo, kind, ...rest] = url.pathname.replace(/^\/+|\/+$/gu, '').split('/')
+    if (owner !== undefined && repo !== undefined && repo.length > 0) {
+      const base = `https://github.com/${owner}/${repo.replace(/\.git$/u, '')}.git`
+      if (kind === undefined) return { kind: 'git', url: base, raw }
+      if (kind === 'tree' && rest.length > 0) return { kind: 'git', url: base, ref: rest[0]!, ...(rest.length > 1 ? { subpath: rest.slice(1).join('/') } : {}), raw }
+      if (kind === 'releases' && rest[0] === 'tag' && rest[1] !== undefined) return { kind: 'git', url: base, ref: rest[1], raw }
+      if (kind === 'commit' && rest[0] !== undefined) return { kind: 'git', url: base, sha: rest[0], raw }
+    }
+  }
+  if (url !== undefined && url.pathname.includes('/-/tree/')) {
+    // GitLab: the first segment after tree/ is taken as the ref (a branch with `/` in its name is not told apart).
+    const [project, after] = url.pathname.split('/-/tree/') as [string, string]
+    const [ref, ...rest] = after.split('/')
+    return { kind: 'git', url: `${url.origin}${project}.git`, ...(ref !== undefined && ref.length > 0 ? { ref } : {}), ...(rest.length > 0 ? { subpath: rest.join('/') } : {}), raw }
+  }
+  const hash = declared.indexOf('#')
+  if (hash < 0) return { kind: 'git', url: declared, raw }
+  const [ref, subpath] = declared.slice(hash + 1).split(':') as [string, string | undefined]
+  if (subpath !== undefined && (subpath.split(/[\\/]/u).includes('..') || isAbsolute(subpath))) {
+    context.warnings.push(`entry ${entryName} source path escapes its repository: ${subpath}`)
+    return undefined
+  }
+  return { kind: 'git', url: declared.slice(0, hash), ...(ref.length > 0 ? { ref } : {}), ...(subpath !== undefined && subpath.length > 0 ? { subpath } : {}), raw }
+}
+
+/** Kimi Code's names for this computer's system in `platforms`. */
+const KIMI_PLATFORMS: Readonly<Record<string, string>> = { darwin: 'macos', win32: 'windows', linux: 'linux' }
+
+/** Why Kimi Code CLI on this computer does not offer an entry: its `clients` leave out `cli`, or its `platforms` this system. */
+function kimiUnavailable(raw: Record<string, unknown>): string | undefined {
+  const listOfStrings = (value: unknown): string[] | undefined => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined
+  const clients = listOfStrings(raw['clients'])
+  if (clients !== undefined && !clients.includes('cli')) return `Kimi Code offers it only in ${clients.join(', ')}, not in its CLI`
+  const platforms = listOfStrings(raw['platforms'])
+  const here = KIMI_PLATFORMS[process.platform]
+  if (platforms !== undefined && (here === undefined || !platforms.includes(here))) return `Kimi Code offers it only on ${platforms.join(', ')}`
+  return undefined
 }
 
 // ---------------------------------------------------------------------------
@@ -456,16 +661,13 @@ function sameJson(a: unknown, b: unknown): boolean {
 }
 
 /**
- * Whether a folder is a marketplace and not a plugin: it has a `marketplace.json` (Claude Code's or Codex's) and no
+ * Whether a folder is a marketplace and not a plugin: it has a marketplace file ({@link MARKETPLACE_FILES}) and no
  * plugin part was read from it. Claude Code reading such a folder as a plugin "doesn't read `marketplace.json`, so a
  * plugin under `plugins/` doesn't load" (troubleshooting, "--plugin-dir at a marketplace root").
  */
 export function isMarketplaceOnly(root: string, partCount: number): boolean {
-  return partCount === 0 && MARKETPLACE_FILES.some(file => isFile(join(root, file)))
+  return partCount === 0 && marketplaceFilesIn(root).length > 0
 }
-
-/** The marketplace files a folder that is a marketplace has. */
-const MARKETPLACE_FILES = [join('.claude-plugin', 'marketplace.json'), join('.agents', 'plugins', 'marketplace.json')] as const
 
 /** Where Claude Code documents that a marketplace root is not a plugin. */
 export const MARKETPLACE_NOT_PLUGIN_DOC = 'https://code.claude.com/docs/en/plugins/troubleshooting#--plugin-dir-at-a-marketplace-root-doesnt-load-the-plugins-under-plugins'

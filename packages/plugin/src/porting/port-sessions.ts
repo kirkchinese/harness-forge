@@ -9,10 +9,18 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-/** One part being ported, or ported and verified. */
+/**
+ * The `pluginId` of a capability's port: its record is `{ pluginId: CAPABILITY_PORT, componentId: <capability>,
+ * capability: <capability> }`, one for every plugin that needs the capability.
+ */
+export const CAPABILITY_PORT = 'capability'
+
+/** One part being ported, or ported and verified; or one capability (see {@link CAPABILITY_PORT}). */
 export interface PortRecord {
   readonly pluginId: string
   readonly componentId: string
+  /** A capability's port: the capability, for every part that needs it. */
+  readonly capability?: string
   /** The creation-mode session working on it; absent when it was verified without one. */
   readonly sessionId?: string
   readonly startedAt?: string
@@ -73,8 +81,9 @@ export class PortSessions {
   }
 
   private put(record: PortRecord): PortRecord {
-    this.write([...this.list().filter(item => !same(item, record.pluginId, record.componentId)), record])
-    return record
+    const stored = record.pluginId === CAPABILITY_PORT ? { ...record, capability: record.componentId } : record
+    this.write([...this.list().filter(item => !same(item, record.pluginId, record.componentId)), stored])
+    return stored
   }
 
   /** A session started porting the part: it is in progress again, whatever was verified before. */

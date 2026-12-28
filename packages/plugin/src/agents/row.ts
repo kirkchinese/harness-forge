@@ -122,7 +122,7 @@ export function startAgents(ctx: Context, forge: HarnessForge): Disposer {
   parts.add('agent mounter', () => forge.registerMounter('agent', {
     mount: async ({ component, plugin, dataDir, scope, userConfig }) => {
       if (component.kind !== 'agent') throw new HarnessError('component-failed', `action expects an agent: ${component.id}`)
-      const mount = await mountAgentPreset(scope.ctx ?? ctx, component, plugin.name, isOwnAssets(plugin) ? { projectDir: projectRootOf(plugin) ?? process.cwd() } : { pluginRoot: plugin.root, dataDir, projectDir: projectRootOf(plugin) ?? process.cwd(), ...contentOptions(userConfigOptions(plugin.manifest), userConfig ?? forge.userConfigValues(plugin)) })
+      const mount = await mountAgentPreset(scope.ctx ?? ctx, component, plugin.name, isOwnAssets(plugin) ? { projectDir: projectRootOf(plugin) ?? process.cwd() } : { pluginRoot: plugin.root, dataDir, projectDir: projectRootOf(plugin) ?? process.cwd(), ...contentOptions(userConfigOptions(plugin.manifest), userConfig ?? forge.userConfigValues(plugin)) }, plugin.source)
       const withdraw = toolOf(scope).add(mount.presetId, isOwnAssets(plugin) ? component.name : `${plugin.name}:${component.name}`)
       presets.set(mount.presetId, component.id)
       const hooks = component.frontmatter['hooks']
@@ -134,7 +134,7 @@ export function startAgents(ctx: Context, forge: HarnessForge): Disposer {
         name: component.name,
         pluginId: plugin.id,
         frontmatter: component.frontmatter,
-        vars: mcpVariablesOf(plugin, dataDir, forge.settings.env()),
+        vars: mcpVariablesOf(plugin, dataDir, forge.settings.env(), undefined, dir => forge.projects.trust.state(dir)),
       })
       return {
         outcome: mounted(component, 'L1b', mount.presetId),

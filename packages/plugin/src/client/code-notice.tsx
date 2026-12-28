@@ -6,7 +6,7 @@
  * could fill a gap, that an adapter runs code of its own.
  * @module @kirkchinese/harness-forge/client
  */
-import { fill, kindLabel, REASON_LABEL, type Key, type Part, type TFn } from './shared.js'
+import { capabilityName, fill, harnessName, kindLabel, REASON_LABEL, type Key, type Part, type TFn } from './shared.js'
 
 /** One part that would run code, as the Host's confirmation lists it (`forge/remote/code-parts.ts`). */
 export interface CodePart {
@@ -48,7 +48,10 @@ const WHAT: Readonly<Record<CodePart['what'], Key>> = {
 function reasonsText(reasons: Part['reasons'], t: TFn): string {
   return reasons.map(reason => {
     const lead = REASON_LABEL[reason.code]
-    return [lead !== undefined ? t(lead) : '', reason.detail].filter(text => text.length > 0).join(' ')
+    const words = lead !== undefined ? t(lead) : ''
+    // A sentence that names the server, tool or capability itself takes the detail into it, as `Reasons` does.
+    if (/\{\w+\}/u.test(words)) return fill(words, { server: reason.detail, tool: reason.tool ?? reason.detail, tools: reason.detail, capability: capabilityName(reason.detail, t).toLowerCase(), harness: harnessName(reason.settings?.harness ?? reason.harness ?? ''), file: reason.settings?.file ?? '' })
+    return [words, reason.detail].filter(text => text.length > 0).join(' ')
   }).filter(text => text.length > 0).join(' ')
 }
 

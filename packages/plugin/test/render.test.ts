@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createForeignShell } from '../src/hooks/shell.js'
-import { renderBody, shellCommand, splitArguments, withAttachments, writesThenRuns, type ShellStep } from '../src/shared/render.js'
+import { renderBody, renderGeminiPrompt, shellCommand, splitArguments, withAttachments, writesThenRuns, type ShellStep } from '../src/shared/render.js'
 
 const shell = createForeignShell()
 const temporary: string[] = []
@@ -723,3 +723,44 @@ describe('renderBody', () => {
   })
 })
 
+
+describe('renderGeminiPrompt', () => {
+  it('puts {{args}} in as typed, and appends the command as typed to a prompt without it', async () => {
+    expect((await renderGeminiPrompt('Fix: {{args}}.', context('"Button" is off'), '/fix "Button" is off')).text).toBe('Fix: "Button" is off.')
+    expect((await renderGeminiPrompt('Changelog task.', context('1.2.0 added x'), '/changelog 1.2.0 added x')).text).toBe('Changelog task.\n\n/changelog 1.2.0 added x')
+    expect((await renderGeminiPrompt('Changelog task.', context(''), '/changelog ')).text).toBe('Changelog task.')
+    // What was typed stays as typed, also where a replacement string would read a pattern.
+    expect((await renderGeminiPrompt('Say {{args}}.', context('$$5, $& and $`'), '/say $$5, $& and $`')).text).toBe('Say $$5, $& and $`.')
+    expect((await renderGeminiPrompt('!{echo {{args}}}', context('$$5 and $&'), '/say $$5 and $&')).text).toBe('$$5 and $&')
+    // Claude Code's placeholders mean nothing here.
+    expect((await renderGeminiPrompt('Costs $1 and $ARGUMENTS {{args}}', context('x'), '/c x')).text).toBe('Costs $1 and $ARGUMENTS x')
+  })
+
+  it('runs !{…} in the session\'s directory with {{args}} as one word, and says when it failed', async () => {
+    const ctx = context("It's complicated; rm -rf /")
+    writeFileSync(join(ctx.cwd, 'here.txt'), 'x')
+    const rendered = await renderGeminiPrompt('Args: !{printf "%s|" {{args}}}\nFiles: !{ls}\nFail: !{echo oops >&2; exit 3}', ctx, '/x')
+    expect(rendered.commands).toBe(3)
+    expect(rendered.text).toBe("Args: It's complicated; rm -rf /|\nFiles: here.txt\nFail: oops\n[Shell command exited with code 3]")
+  })
+
+  it('keeps braces balanced, refuses {{args}} where it could become code, and runs nothing in an untrusted workspace', async () => {
+    expect((await renderGeminiPrompt(`JSON: !{echo '{"a":{"b":1}}'}`, context(''), '/j')).text).toBe('JSON: {"a":{"b":1}}')
+    expect((await renderGeminiPrompt('Open !{echo {', context(''), '/j')).text).toBe('Open !{echo {')
+    expect((await renderGeminiPrompt('!{eval {{args}}}', context('id'), '/e')).text).toContain('[Harness Forge: this shell command was not run:')
+    expect((await renderGeminiPrompt('!{echo {{args}}-x}', context('a'), '/e')).text).toContain('{{args}} is followed by "-"')
+    expect((await renderGeminiPrompt('!{echo hi}', context('', { refuseShell: 'the workspace is not trusted' }), '/e')).text).toBe('[Harness Forge: this shell command was not run: the workspace is not trusted]')
+  })
+
+  it('replaces @{…} with the file where an @file may attach it, and the file\'s text is never read as an injection', async () => {
+    const ctx = context('')
+    writeFileSync(join(ctx.cwd, 'guide.md'), 'GUIDE !{echo not-run}')
+    const rendered = await renderGeminiPrompt('Use:\n@{guide.md}\nMissing: @{none.md}\nTyped: @{{{args}}}', ctx, '/r')
+    expect(rendered.text).toBe('Use:\nGUIDE !{echo not-run}\nMissing: [Harness Forge: @{none.md} was not injected: there is no such file]\nTyped: [Harness Forge: @{{{args}}} was not injected: its path is not fixed in the command]')
+    expect(rendered.commands).toBe(0)
+    const outside = mkdtempSync(join(tmpdir(), 'harness-forge-render-outside-'))
+    temporary.push(outside)
+    writeFileSync(join(outside, 'secret.txt'), 'SECRET')
+    expect((await renderGeminiPrompt(`@{${join(outside, 'secret.txt')}}`, context('', { scope: 'project' }), '/r')).text).toContain('was not injected: it is outside the workspace')
+  })
+})

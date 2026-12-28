@@ -8,7 +8,7 @@
 
 按需要写的代码从少到多：
 
-1. **报告在 DSH 里不能用的插件。** 不用写代码。提一个 [插件报告](https://github.com/kirkchinese/harness-forge/issues/new?template=plugin-compat.yml)，写明插件来源、它在 **发现与迁移** 或 **已迁移** 里显示什么，以及 **更多 › 诊断** 里的文字。
+1. **报告在 DSH 里不能用的插件。** 不用写代码。提一个 [插件报告](https://github.com/kirkchinese/harness-forge/issues/new?template=plugin-compat.yml)，写明插件来源、它在 Harness Forge 的插件页上显示什么，以及 **诊断** 页给你复制的报告。
 2. **把插件或仓库加进语料。** 加到 [`scripts/corpus-check/sources.json`](scripts/corpus-check/sources.json) 的 `repos` 里。之后语料检查每周用 Forge 的真实代码读它一次。见 [真实插件语料检查](docs/contributing/development.zh.md#真实插件语料检查)。
 3. **文档和翻译。** 每份面向用户的文档都有英文和中文版（`*.zh.md`）。改不清楚或不对的地方，两种语言保持一致。
 4. **修复语料检查发现的问题。** 每个发现都可以用 `node scripts/corpus-check.mjs --entry <名字>` 单独复现。[不变量表](docs/contributing/development.zh.md#真实插件语料检查) 说明每项检查抓什么。修复时附上测试。

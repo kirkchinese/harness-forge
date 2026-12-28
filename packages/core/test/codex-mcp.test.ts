@@ -105,4 +105,18 @@ describe('Codex MCP server fields', () => {
     expect(compat.gaps.filter(gap => gap.componentId.endsWith(':off'))).toEqual([])
     expect(planPlugin(plugin).actions.find(action => action.componentId === promo.id)?.description).toContain('needs ChatGPT sign-in')
   })
+
+  it('reports a server that only works inside the Codex app as a gap: it forwards the app\'s channel, or runs the app\'s runtime', () => {
+    // As the app's bundled unified-computer-use declares it (26.1201.41126), its install path replaced.
+    const root = pluginRoot('.codex-plugin', {
+      cua_repl: { command: '/opt/app/resources/cua_node/bin/node_repl', args: ['--require-browser-access'], env_vars: ['BROWSER_USE_ACCESS_EXECUTOR_ID', 'BROWSER_USE_ACCESS_PIPE_PATH'] },
+      runtime: { command: '/opt/app/resources/cua_node/bin/node_repl' },
+      plain: { command: 'node', env_vars: ['HOME'] },
+    })
+    const { plugin } = scanPlugin(root, { source: 'codex' })
+    const gaps = assess(plugin).gaps.filter(gap => gap.id.endsWith(':app-bound'))
+    expect(gaps.map(gap => [gap.componentId.split(':').at(-1), gap.kind])).toEqual([['cua-repl', 'external-requirement'], ['runtime', 'external-requirement']])
+    expect(gaps[0]!.summary).toBe('MCP server only works inside the Codex app: it needs BROWSER_USE_ACCESS_EXECUTOR_ID, BROWSER_USE_ACCESS_PIPE_PATH, which only the app sets')
+    expect(gaps[1]!.summary).toContain("is the app's own runtime, which refuses other callers")
+  })
 })

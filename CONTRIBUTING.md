@@ -8,7 +8,7 @@ Thank you for looking at Harness Forge. Reports, docs, tests and code are all we
 
 From least to most code:
 
-1. **Report a plugin that doesn't work in DSH.** No code needed. Open a [plugin report](https://github.com/kirkchinese/harness-forge/issues/new?template=plugin-compat.yml) with the plugin's source, what **Discover & migrate** or **Migrated** shows for it, and the text under **More › Diagnostics**.
+1. **Report a plugin that doesn't work in DSH.** No code needed. Open a [plugin report](https://github.com/kirkchinese/harness-forge/issues/new?template=plugin-compat.yml) with the plugin's source, what its page in Harness Forge shows, and the report **Diagnostics** copies for you.
 2. **Add a plugin or repository to the corpus.** Add it to `repos` in [`scripts/corpus-check/sources.json`](scripts/corpus-check/sources.json). The corpus check then reads it every week with Forge's real code. See [Real plugin corpus check](docs/contributing/development.md#real-plugin-corpus-check).
 3. **Docs and translations.** Every user-facing page has an English and a Chinese version (`*.zh.md`). Fix what is unclear or wrong, and keep both versions in step.
 4. **Fix a corpus finding.** Each finding can be reproduced on its own with `node scripts/corpus-check.mjs --entry <name>`. The [invariants table](docs/contributing/development.md#real-plugin-corpus-check) says what each check catches. Send the fix with a test.

@@ -7,15 +7,19 @@ import { ContextInstructions } from '../src/context/instructions.js'
 import { mountCodexInstructions } from '../src/hooks/codex-user.js'
 import type { HarnessForge } from '../src/forge/service.js'
 import type { InstructionSettings } from '../src/workbench/settings.js'
+import type { ForeignPlugin, InstructionsComponent } from '@kirkchinese/harness-forge-core'
 
 let root: string
-const saved = { HOME: process.env['HOME'], USERPROFILE: process.env['USERPROFILE'], CODEX_HOME: process.env['CODEX_HOME'] }
+const saved = { HOME: process.env['HOME'], USERPROFILE: process.env['USERPROFILE'], CODEX_HOME: process.env['CODEX_HOME'], DSH_HOME: process.env['DSH_HOME'], DSH_AGENTS_HOME: process.env['DSH_AGENTS_HOME'] }
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'harness-forge-context-')))
   process.env['HOME'] = join(root, 'home')
   process.env['USERPROFILE'] = join(root, 'home')
   delete process.env['CODEX_HOME']
+  // DSH's own global files are the test's, not the person's running DSH.
+  delete process.env['DSH_HOME']
+  delete process.env['DSH_AGENTS_HOME']
 })
 
 afterEach(() => {
@@ -167,5 +171,59 @@ describe('context instructions', () => {
     expect(prompt()).toContain('USER-RULE')
     dispose()
     expect(prompt()).toBe('<no section>')
+  })
+})
+
+describe('instructions parts of other harnesses', () => {
+  const part = (id: string, file: string, extra: Partial<InstructionsComponent> = {}): InstructionsComponent => ({ id, kind: 'other', originalKind: 'instructions', name: id, file, label: 'Gemini CLI context', imports: true, chars: 1, ...extra })
+  const extension = (name: string, pluginRoot: string): ForeignPlugin => ({ id: `gemini-cli:${name}`, source: 'gemini-cli', name, root: pluginRoot, ref: { kind: 'gemini-cli', root: pluginRoot, manifestPath: join(pluginRoot, 'gemini-extension.json'), manifestKind: 'gemini-cli' }, components: [], warnings: [], manifest: { name } })
+
+  it('adds a mounted part to every prompt, says whose it is, tells it once, and takes it out when removed', () => {
+    write('ext/GEMINI.md', 'EXTENSION-CONTEXT\n@./more.md')
+    write('ext/more.md', 'MORE-CONTEXT')
+    write('work/.git/HEAD', '')
+    const { prompt, instructions } = host({ cwdOf: () => join(root, 'work') })
+    expect(prompt()).toBe('')
+    const observed: string[] = []
+    const remove = instructions.addPart(part('gemini-cli:conductor:other:instructions-gemini', join(root, 'ext/GEMINI.md'), { chars: 30 }), extension('conductor', join(root, 'ext')), detail => { observed.push(detail) })
+    const text = prompt()
+    expect(text).toContain(`Contents of ${join(root, 'ext/GEMINI.md')} (Gemini CLI context of the plugin conductor):`)
+    expect(text).toContain('MORE-CONTEXT')
+    prompt()
+    expect(observed).toEqual(['adds 30 characters to the system prompt'])
+    expect(instructions.status(join(root, 'work')).added?.map(item => item.partId)).toEqual(['gemini-cli:conductor:other:instructions-gemini', 'gemini-cli:conductor:other:instructions-gemini'])
+    remove()
+    expect(prompt()).toBe('')
+  })
+
+  it('adds the same text once: not again when DSH loads it, nor when another part added it', () => {
+    write('work/.git/HEAD', '')
+    write('work/AGENTS.md', 'Shared rules.')
+    write('home/.gemini/GEMINI.md', 'Shared rules.\n')
+    write('home/.kimi-code/AGENTS.md', 'Kimi rules.')
+    write('ext/GEMINI.md', 'Kimi rules.')
+    const { prompt, instructions } = host({ cwdOf: () => join(root, 'work') })
+    const own: ForeignPlugin = { ...extension('user', join(root, 'home/.gemini')), manifest: { name: 'user', scope: 'user' } }
+    instructions.addPart(part('gemini-cli:user:other:instructions-gemini', join(root, 'home/.gemini/GEMINI.md')), own)
+    instructions.addPart(part('kimi-code:user:other:instructions-agents', join(root, 'home/.kimi-code/AGENTS.md'), { label: 'Kimi Code global instructions' }), { ...own, id: 'kimi-code:user', source: 'kimi-code', root: join(root, 'home/.kimi-code') })
+    instructions.addPart(part('gemini-cli:ext:other:instructions-gemini', join(root, 'ext/GEMINI.md')), extension('ext', join(root, 'ext')))
+    const text = prompt()
+    expect(text).toContain(`(Kimi Code global instructions, from the user's own settings)`)
+    expect(text.match(/Kimi rules\./gu)).toHaveLength(1)
+    expect(text).not.toContain('Shared rules.')
+    expect(instructions.status(join(root, 'work')).duplicates).toEqual([
+      { path: join(root, 'home/.gemini/GEMINI.md'), partId: 'gemini-cli:user:other:instructions-gemini', sameAs: join(root, 'work/AGENTS.md') },
+      { path: join(root, 'ext/GEMINI.md'), partId: 'gemini-cli:ext:other:instructions-gemini', sameAs: join(root, 'home/.kimi-code/AGENTS.md') },
+    ])
+    expect(instructions.promptTexts(join(root, 'work')).get('Shared rules.')).toBe(join(root, 'work/AGENTS.md'))
+  })
+
+  it('keeps adding the parts while Recollect owns Claude Code\'s files', () => {
+    write('home/.claude/CLAUDE.md', 'CLAUDE-USER')
+    write('ext/GEMINI.md', 'EXTENSION-CONTEXT')
+    const { prompt, instructions } = host({ recollect: true })
+    instructions.addPart(part('gemini-cli:ext:other:instructions-gemini', join(root, 'ext/GEMINI.md')), extension('ext', join(root, 'ext')))
+    expect(prompt()).toContain('EXTENSION-CONTEXT')
+    expect(prompt()).not.toContain('CLAUDE-USER')
   })
 })

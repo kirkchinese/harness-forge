@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { assess } from '../src/assess.js'
 import { scanPlugin } from '../src/manifest.js'
 import { hookServerNeeds, readHookEventTable } from '../src/hook-table.js'
 import type { ForeignPlugin, HookComponent } from '../src/types.js'
@@ -104,5 +105,27 @@ describe('the MCP servers hooks call', () => {
       { server: 'plugin:p:own', provider: 'plugin' },
       { server: 'plugin:p:node_repl', provider: 'none' },
     ])
+  })
+})
+
+describe('hooks that cannot stop their event in DSH', () => {
+  const late = ['PreCompact', 'PostCompact', 'Notification', 'StopFailure']
+  const table = { hooks: Object.fromEntries(late.map(event => [event, [{ hooks: [{ type: 'command', command: 'true' }] }]])) }
+  const said = (root: string, source: 'claude-code' | 'codex'): string[] => assess(scanPlugin(root, { source }).plugin).gaps.filter(gap => gap.kind === 'semantic-difference').map(gap => gap.summary)
+
+  it('names those that can stop it in their own harness: Claude Code\'s PreCompact, and Codex\'s PostCompact as well', () => {
+    const root = tempRoot()
+    write(join(root, '.claude-plugin', 'plugin.json'), { name: 'late' })
+    write(join(root, '.codex-plugin', 'plugin.json'), { name: 'late', hooks: './hooks/hooks.json' })
+    write(join(root, 'hooks', 'hooks.json'), table)
+    expect(said(root, 'claude-code')).toEqual(['Hook event(s) run after the fact and cannot block: PreCompact'])
+    expect(said(root, 'codex')).toEqual([expect.stringMatching(/cannot block: (?:PreCompact, PostCompact|PostCompact, PreCompact)$/u)])
+  })
+
+  it('has nothing to say about hooks Claude Code lets decide nothing either', () => {
+    const root = tempRoot()
+    write(join(root, '.claude-plugin', 'plugin.json'), { name: 'watcher' })
+    write(join(root, 'hooks', 'hooks.json'), { hooks: { Notification: table.hooks['Notification'], StopFailure: table.hooks['StopFailure'] } })
+    expect(said(root, 'claude-code')).toEqual([])
   })
 })

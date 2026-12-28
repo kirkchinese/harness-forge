@@ -1,0 +1,5 @@
+description = "Greets someone"
+prompt = """
+GEMINI-COMMAND-4a7f: greet {{args}}.
+Shell said: !{echo SHELL-$((40 + 2)) {{args}}}
+"""

@@ -14,6 +14,7 @@
  * else gets a visible note.
  * @module @kirkchinese/harness-forge
  */
+import { randomBytes } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
@@ -255,6 +256,133 @@ export function renderCodexPrompt(body: string, rawArguments: string): RenderedB
     return match
   })
   return { text: text.trim(), files: [], commands: 0 }
+}
+
+/** One piece of a Gemini CLI prompt: prose, a `!{…}` shell injection or an `@{…}` file injection, as written. */
+type GeminiSegment = { readonly kind: 'text'; readonly text: string } | { readonly kind: 'shell' | 'file'; readonly inner: string; readonly raw: string }
+
+/**
+ * Split a Gemini CLI prompt into prose and injections. "The content inside `!{...}` must have balanced braces", as must
+ * the path of `@{...}`: an opener whose braces do not balance stays prose.
+ */
+function geminiSegments(body: string): GeminiSegment[] {
+  const segments: GeminiSegment[] = []
+  let text = ''
+  let at = 0
+  while (at < body.length) {
+    const opener = body.startsWith('!{', at) ? 'shell' : body.startsWith('@{', at) ? 'file' : undefined
+    if (opener !== undefined) {
+      let depth = 1
+      let end = at + 2
+      for (; end < body.length && depth > 0; end++) {
+        if (body[end] === '{') depth++
+        else if (body[end] === '}') depth--
+      }
+      if (depth === 0) {
+        if (text.length > 0) segments.push({ kind: 'text', text })
+        text = ''
+        segments.push({ kind: opener, inner: body.slice(at + 2, end - 1), raw: body.slice(at, end) })
+        at = end
+        continue
+      }
+    }
+    text += body[at]
+    at++
+  }
+  if (text.length > 0) segments.push({ kind: 'text', text })
+  return segments
+}
+
+/** Gemini CLI's argument placeholder. */
+const GEMINI_ARGS = '{{args}}'
+
+/**
+ * A Gemini CLI TOML command's prompt with its arguments, files and shell output, as Gemini CLI expands it
+ * (https://geminicli.com/docs/cli/custom-commands/): `{{args}}` is the text typed after the command, as typed; inside
+ * `!{…}` it reaches the shell as one word, through an environment variable and only where it plainly is an argument
+ * (the rules of a Claude Code `!` line, see `shellCommand`), where Gemini CLI escapes it; a prompt without `{{args}}`
+ * gets the command as typed after it, two newlines apart, when there are arguments. `!{…}` runs in the session's
+ * directory and is replaced by its output, then "[Shell command exited with code N]" when it fails; `@{…}` is replaced
+ * by the file's text where an `@file` of the command could attach it (`attach`).
+ *
+ * Unlike Gemini CLI, which injects files first and then reads the result, the prompt's structure is fixed as written:
+ * an injected file's or a command's text is data, never another injection; DSH does not ask before a shell injection
+ * runs (a Claude Code `!` line does not either), and a directory, an image or a PDF is not injected.
+ * @param invocation - the command as typed, for a prompt without `{{args}}`.
+ */
+export async function renderGeminiPrompt(body: string, context: RenderContext, invocation: string): Promise<RenderedBody> {
+  const raw = context.rawArguments.trim()
+  const segments = geminiSegments(body)
+  const sentinel = `HF_GEMINI_ARGS_${randomBytes(6).toString('hex')}`
+  const kind = context.shellKind === 'powershell' ? 'powershell' : context.shell.defaultKind
+  const allowed = { user: 'the workspace and ~/.claude', project: 'the workspace', plugin: 'the plugin and the workspace' }[context.scope ?? 'plugin']
+  const uses = segments.some(segment => segment.kind === 'text' ? segment.text.includes(GEMINI_ARGS) : segment.kind === 'shell' && segment.inner.includes(GEMINI_ARGS))
+  let commands = 0
+  let text = ''
+  for (const segment of segments) {
+    if (segment.kind === 'text') {
+      // A function: in a replacement string `$&` and `$$` of what was typed would mean something.
+      text += segment.text.replaceAll(GEMINI_ARGS, () => raw)
+      continue
+    }
+    if (segment.kind === 'file') {
+      // A path built from the arguments is not one: what the person typed stays text.
+      const path = segment.inner.trim()
+      if (path.includes(GEMINI_ARGS) || path.length === 0) {
+        text += `[Harness Forge: ${segment.raw} was not injected: its path is not fixed in the command]`
+        continue
+      }
+      const attached = attach([path], context)
+      const file = attached.files[0]
+      text += file !== undefined ? file.content
+        : attached.refused.length > 0 ? `[Harness Forge: ${segment.raw} was not injected: it is outside ${allowed}]`
+          : `[Harness Forge: ${segment.raw} was not injected: there is no such file]`
+      continue
+    }
+    if (context.refuseShell !== undefined) {
+      text += shellNote(context.refuseShell)
+      continue
+    }
+    // A variable name may hold "-": `{{args}}-x` would read as one name.
+    if (segment.inner.includes(`${GEMINI_ARGS}-`)) {
+      text += shellNote('{{args}} is followed by "-", where Harness Forge cannot pass it safely')
+      continue
+    }
+    const values: Record<string, string> = {}
+    const line = shellCommand(segment.inner.replaceAll(GEMINI_ARGS, () => `$${sentinel}`), kind, (_match, _variable, _indexed, _short, name) => {
+      if (name !== sentinel) return undefined
+      values[sentinel] = raw
+      return sentinel
+    })
+    if ('refused' in line) {
+      text += shellNote(`${line.refused}, where Harness Forge cannot pass it safely`)
+      continue
+    }
+    if (line.operands.some(key => values[key]?.startsWith('-') === true)) {
+      text += shellNote('a value starts with "-" where the program would read it as an option')
+      continue
+    }
+    commands += 1
+    text += await executeGemini(line.command, kind, values, context)
+  }
+  const withArguments = !uses && raw.length > 0 ? `${text.trimEnd()}\n\n${invocation}` : text
+  return { text: withArguments.trim(), files: [], commands }
+}
+
+/** A Gemini shell injection's output: stdout and stderr, then the exit status when it failed. */
+async function executeGemini(command: string, kind: 'bash' | 'powershell', values: Readonly<Record<string, string>>, context: RenderContext): Promise<string> {
+  const result = await context.shell.runShell(command, kind, {
+    cwd: context.cwd,
+    timeoutMs: COMMAND_TIMEOUT_MS,
+    env: { ...values },
+    ...(context.signal !== undefined ? { signal: context.signal } : {}),
+  })
+  if (result.startError !== undefined) return `[command failed: ${result.startError}]`
+  const output = `${result.stdout}${result.stderr}`.trimEnd()
+  // "the output injected into the prompt will include the error messages (stderr) followed by a status line".
+  const status = result.exitCode !== undefined && result.exitCode !== 0 ? `[Shell command exited with code ${String(result.exitCode)}]`
+    : result.timedOut ? '[Shell command timed out]' : undefined
+  return status === undefined ? output : [output, status].filter(part => part.length > 0).join('\n')
 }
 
 /** Shell-style split: quotes group words; backslash escapes the next char. */

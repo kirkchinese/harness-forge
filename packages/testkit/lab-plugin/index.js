@@ -7,7 +7,8 @@
  * - headless sends the task straight to the model and never parses slash commands, and a scripted model has no
  *   other way to reach the host, so this plugin gives it two tools: `lab_command` runs one command line in the
  *   session, exactly as the Web composer would, and `lab_remote` calls one method of a Remote namespace (the
- *   calls the browser makes) with a request object.
+ *   calls the browser makes) with a request object; a request value `$SESSION` stands for this session's id, which
+ *   the browser knows and a scripted model does not.
  * @module @kirkchinese/dsh-harness-e2e-lab
  */
 export const name = 'harness-e2e-lab'
@@ -56,10 +57,41 @@ export function apply(ctx) {
       additionalProperties: false,
     },
     output: textOutput,
+    execute: async (args, exec) => {
+      const remote = ctx.get(String(args.namespace))
+      if (remote === undefined || typeof remote[args.method] !== 'function') throw new Error(`no Remote method ${String(args.namespace)}.${String(args.method)}`)
+      const session = exec?.agent?.session?.header?.id
+      const request = Object.fromEntries(Object.entries(args.request ?? {}).map(([key, value]) => [key, value === '$SESSION' ? session : value]))
+      return await remote[args.method](request)
+    },
+  }), 'harness-e2e-lab.remote')
+
+  // The result of a Remote call written whole to `file` (the headless event stream clips a result at 8 KiB): the live matrix reads it from there.
+  ctx.effect(() => ctx.tools.register({
+    name: 'lab_dump',
+    description: 'Call one method of a Remote namespace and write its whole result as JSON to a file. Test harness only.',
+    parameters: {
+      type: 'object',
+      properties: { namespace: { type: 'string' }, method: { type: 'string' }, request: { type: 'object', additionalProperties: true }, file: { type: 'string' } },
+      required: ['namespace', 'method', 'file'],
+      additionalProperties: false,
+    },
+    output: textOutput,
     execute: async (args) => {
       const remote = ctx.get(String(args.namespace))
       if (remote === undefined || typeof remote[args.method] !== 'function') throw new Error(`no Remote method ${String(args.namespace)}.${String(args.method)}`)
-      return await remote[args.method](args.request ?? {})
+      const { mkdirSync, writeFileSync } = await import('node:fs')
+      const { dirname } = await import('node:path')
+      let value
+      try {
+        value = { ok: true, value: await remote[args.method](args.request ?? {}) }
+      } catch (error) {
+        value = { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+      mkdirSync(dirname(String(args.file)), { recursive: true })
+      writeFileSync(String(args.file), JSON.stringify(value))
+      const text = JSON.stringify(value)
+      return { ok: value.ok, file: args.file, bytes: text.length, head: text.slice(0, 600) }
     },
-  }), 'harness-e2e-lab.remote')
+  }), 'harness-e2e-lab.dump')
 }

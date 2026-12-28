@@ -49,6 +49,14 @@ function repo(files: Record<string, string>): { dir: string; url: string; commit
   }
 }
 
+/** Commit `path` as a link to `target`, also where this system cannot make one (git mode 120000). */
+function commitLink(dir: string, path: string, target: string): void {
+  const text = join(dir, '.git', 'link-target')
+  writeFileSync(text, target)
+  git(dir, 'update-index', '--add', '--cacheinfo', `120000,${git(dir, 'hash-object', '-w', text)},${path}`)
+  git(dir, 'commit', '-qm', `link ${path}`)
+}
+
 /**
  * HTTPS git hosts on a public address, played by local repositories: git is
  * handed the repository for each `https://git.test/…` URL a marketplace names,
@@ -251,6 +259,71 @@ describe('plugins from the network', { timeout: 120_000 }, () => {
     await forge.remote.install((await forge.remote.prepare(real.url, 'p')).token)
     expect((await forge.remote.open(real.url)).entries[0]?.installed).toBeDefined()
     expect((await forge.remote.open(impostor.url)).entries[0]?.installed).toBeUndefined()
+  })
+
+  it('reads every marketplace file of a repository as one marketplace, each entry as its file\'s harness, keeping what is installed', async () => {
+    const mono = repo({
+      'skills/root-skill/SKILL.md': skill('root-skill', 'ROOT'),
+      'plugins/x/.github/plugin/plugin.json': '{"name":"x"}',
+      'plugins/x/skills/x-skill/SKILL.md': skill('x-skill', 'X'),
+    })
+    const market = repo({
+      '.claude-plugin/marketplace.json': JSON.stringify({ name: 'mixed', plugins: [{ name: 'pstack', source: './claude/pstack' }] }),
+      'claude/pstack/.claude-plugin/plugin.json': '{"name":"pstack"}',
+      'claude/pstack/skills/claude-side/SKILL.md': skill('claude-side', 'C'),
+    })
+    const forge = forgeIn(tempRoot(), httpsAs({ 'https://git.test/mono.git': mono.url }))
+    await forge.start()
+    await forge.remote.install((await forge.remote.prepare(market.url, 'pstack')).token)
+    const before = forge.remote.installs().map(install => install.identity)
+    expect(before).toEqual([expect.stringMatching(/!pstack!path:claude\/pstack$/u)])
+
+    // The repository gains Cursor's and Copilot CLI's files, which list a pstack of their own and plugins of theirs.
+    market.commit({
+      '.cursor-plugin/marketplace.json': JSON.stringify({ name: 'mixed-cursor', plugins: [{ name: 'pstack', source: 'cursor/pstack' }, { name: 'rules-pack', source: 'cursor/rules-pack' }] }),
+      'cursor/rules-pack/.cursor-plugin/plugin.json': '{"name":"rules-pack"}',
+      'cursor/rules-pack/skills/cursor-side/SKILL.md': skill('cursor-side', 'R'),
+      '.github/plugin/marketplace.json': JSON.stringify({ name: 'mixed-copilot', plugins: [{ name: 'x', source: { source: 'url', url: 'https://git.test/mono.git', path: 'plugins/x' } }] }),
+    })
+    const view = await forge.remote.open(market.url)
+    expect(view.name).toBe('mixed')
+    expect(view.entries.map(entry => [entry.name, entry.harness])).toEqual([['pstack', 'claude-code'], ['rules-pack', 'cursor'], ['x', 'copilot-cli']])
+    expect(view.entries[0]?.installed).toBe(forge.list()[0]?.id)
+    const [status] = await forge.remote.checkUpdates()
+    expect(status).toMatchObject({ update: true })
+    expect(status?.error).toBeUndefined()
+    expect(forge.remote.installs().map(install => install.identity)).toEqual(before)
+
+    const cursor = await forge.remote.prepare(market.url, 'rules-pack')
+    expect(cursor).toMatchObject({ harness: 'cursor', name: 'rules-pack' })
+    expect(cursor.parts.map(part => part.name)).toEqual(['cursor-side'])
+    forge.remote.cancel(cursor.token)
+    // The path of the entry's source is its folder in that repository, not the repository's root.
+    const copilot = await forge.remote.prepare(market.url, 'x')
+    expect(copilot).toMatchObject({ harness: 'copilot-cli' })
+    expect(copilot.parts.map(part => part.name)).toEqual(['x-skill'])
+    forge.remote.cancel(copilot.token)
+  })
+
+  it('reads the marketplace file another harness\'s links to where it lies (github/copilot-plugins), and refuses one that is only a link', async () => {
+    const market = repo({
+      '.github/plugin/marketplace.json': JSON.stringify({ name: 'copilot-market', plugins: [{ name: 'spark', source: './plugins/spark' }] }),
+      'plugins/spark/.github/plugin/plugin.json': '{"name":"spark"}',
+      'plugins/spark/skills/spark/SKILL.md': skill('spark', 'S'),
+    })
+    commitLink(market.dir, '.claude-plugin/marketplace.json', '../.github/plugin/marketplace.json')
+    const forge = forgeIn(tempRoot())
+    await forge.start()
+    const view = await forge.remote.open(market.url)
+    expect(view).toMatchObject({ kind: 'marketplace', name: 'copilot-market', harness: 'copilot-cli' })
+    expect(view.entries.map(entry => [entry.name, entry.harness])).toEqual([['spark', 'copilot-cli']])
+    const plan = await forge.remote.prepare(market.url, 'spark')
+    expect(plan).toMatchObject({ harness: 'copilot-cli', name: 'spark' })
+    forge.remote.cancel(plan.token)
+
+    const linked = repo({ 'elsewhere.json': JSON.stringify({ name: 'linked', plugins: [] }) })
+    commitLink(linked.dir, '.claude-plugin/marketplace.json', '../elsewhere.json')
+    await expect(forge.remote.open(linked.url)).rejects.toThrow('.claude-plugin/marketplace.json is a link')
   })
 
   it('installs a single plugin repository pasted directly and restores it after a restart', async () => {

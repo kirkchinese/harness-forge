@@ -139,7 +139,8 @@ describe('porting a gap', () => {
     const stop = startPorter(ctx, forge as never)
     const remote = Object.create(HarnessRemoteService.prototype) as HarnessRemoteService
     Object.defineProperty(remote, 'forge', { value: forge })
-    Object.defineProperty(remote, 'workbench', { value: { findPlugin: (id: string) => { if (id !== plugin.id) throw new Error(`no plugin ${id} is installed or discovered`); return { plugin, gaps } } } })
+    // A part ported on its own (see the capability case below).
+    Object.defineProperty(remote, 'workbench', { value: { findPlugin: (id: string) => { if (id !== plugin.id) throw new Error(`no plugin ${id} is installed or discovered`); return { plugin, gaps } }, capabilityPort: async () => undefined } })
 
     const preview = await remote.portBrief({ pluginId: plugin.id, componentId: component.id, language: 'zh' }) as { markdown: string }
     expect(preview.markdown).toMatch(/^You are in DSH's creation mode/u)
@@ -160,5 +161,39 @@ describe('porting a gap', () => {
     stop()
     // With the porter row off, porting is not offered.
     await expect(remote.portGap({ pluginId: plugin.id, componentId: component.id })).rejects.toMatchObject({ message: 'the Harness Forge porter row is off; turn it on in Plugin Manager' })
+  })
+
+  it('ports a part that needs a capability as that capability, once for every plugin that needs it, and refuses while a provider is there', async () => {
+    const { ctx, calls } = host()
+    const apis = new Map<string, unknown>()
+    const forge = {
+      statePath: join(root, 'capability-state', 'state.json'),
+      provide: (name: string, api: unknown) => { apis.set(name, api); return () => { apis.delete(name) } },
+      lookup: (name: string) => apis.get(name),
+    }
+    const stop = startPorter(ctx, forge as never)
+    const other = scanPlugin(hud(), { source: 'claude-code', name: 'other-hud' }).plugin
+    const port = { capability: 'status-line', needs: [{ plugin, components: [component] }, { plugin: other, components: other.components.filter(part => part.kind === 'ui') }] }
+    let provider: unknown
+    const remote = Object.create(HarnessRemoteService.prototype) as HarnessRemoteService
+    Object.defineProperty(remote, 'forge', { value: forge })
+    Object.defineProperty(remote, 'workbench', { value: { findPlugin: () => ({ plugin, gaps }), capabilityPort: async () => ({ port, ...(provider !== undefined ? { provider } : {}) }) } })
+
+    const preview = await remote.portBrief({ pluginId: plugin.id, componentId: component.id }) as { markdown: string; capability: string }
+    expect(preview.capability).toBe('status-line')
+    expect(preview.markdown).toContain('# Provide status line in DSH')
+    expect(preview.markdown).toContain('**claude-hud**')
+    expect(preview.markdown).toContain('**other-hud**')
+    expect(preview.markdown).toContain('"harnessForge": { "provides": ["status-line"] }')
+    expect(preview.markdown).toContain('`harness_verify_port` with `{"capability":"status-line"}`')
+    expect(await remote.portGap({ pluginId: plugin.id, componentId: component.id, cwd: '/work' })).toEqual({ sessionId: 'session-1', capability: 'status-line' })
+    expect(calls.rename).toEqual([{ sessionId: 'session-1', title: 'Provide status line in DSH' }])
+    expect(new PortSessions(forge.statePath).get('capability', 'status-line')).toMatchObject({ sessionId: 'session-1', capability: 'status-line' })
+
+    provider = { capability: 'status-line', by: 'forge', name: 'Harness Forge', status: 'active' }
+    await expect(remote.portGap({ pluginId: plugin.id, componentId: component.id })).rejects.toMatchObject({ code: 'harness-forge/failed', message: 'status-line is provided by Harness Forge already; no adapter is needed' })
+    provider = { capability: 'browser-control', by: 'plugin', name: 'chrome-devtools-mcp', status: 'available', detail: 'ChromeDevTools/chrome-devtools-mcp' }
+    await expect(remote.portBrief({ pluginId: plugin.id, componentId: component.id })).rejects.toMatchObject({ message: 'browser-control is provided by chrome-devtools-mcp, which Get plugins installs from ChromeDevTools/chrome-devtools-mcp: use it instead of writing another' })
+    stop()
   })
 })

@@ -25,7 +25,7 @@ import { receiptsDirectory, type InstalledPluginRecord } from './state.js'
 import { retireReceipts } from './receipts.js'
 import { loggerOf, messageOf } from '../shared/util.js'
 import type { Disposer, MountKind, Mounter, RowApis } from './contract.js'
-import { Ledger, type ApplyProgress, type ApplyResult, type InstallReport } from './ledger.js'
+import { Ledger, type ApplyProgress, type ApplyResult, type DataLeft, type InstallReport } from './ledger.js'
 import { ProjectAssets } from './projects.js'
 import { WorkspaceTrust } from './trust.js'
 import { ImportedSettings } from './settings.js'
@@ -41,7 +41,7 @@ import { startProbes } from '../mcp/startup.js'
 import { forgetSignIns, MCP_AUTH_DIRECTORY } from '../mcp/auth.js'
 import { mcpVariablesOf, remoteServerUrl } from '../mcp/mount.js'
 
-export type { AgentReport, ApplyResult, HookReport, InstallReport, McpReport } from './ledger.js'
+export type { AgentReport, ApplyResult, DataLeft, HookReport, InstallReport, McpReport } from './ledger.js'
 
 /** The service name the `harness-forge` row provides. */
 export const FORGE_SERVICE = 'harnessForge'
@@ -115,6 +115,8 @@ export class HarnessForge {
       ownSettings: source => this.ownSettings(source),
     }, options.remote?.deps, options.remote?.limits)
     this.ledger.forgeCopy = root => this.remote.holds(root)
+    // A copy merged into another goes as a removal does, but its data folder stays.
+    this.ledger.retire = id => this.retired(id, true)
     this.ledger.registerMounter('settings', {
       mount: async ({ component, scope }) => {
         if (component.kind !== 'settings') throw new HarnessError('component-failed', `action expects settings: ${component.id}`)
@@ -312,6 +314,15 @@ export class HarnessForge {
   start(preload: readonly string[] = []): Promise<void> {
     return this.ledger.exclusive(async () => {
       await this.ledger.restoreNow()
+      // Plugins an older Harness Forge migrated from several harnesses: said at startup, and offered in the overview to
+      // be merged (see `workbench/duplicates.ts`); never merged here.
+      try {
+        for (const set of this.ledger.duplicates()) {
+          loggerOf(this.ctx)?.info?.(`harness-forge: ${set.name} is migrated ${String(set.members.length)} times (${set.members.map(member => member.id).join(', ')}); the Harness Forge page offers to merge them`)
+        }
+      } catch (error: unknown) {
+        this.fault('ledger', error)
+      }
       for (const entry of preload) {
         const prefix = /^([a-z][a-z0-9-]*):(.+)$/u.exec(entry)
         const dialect = prefix !== null && dialectOf(prefix[1]!) !== undefined ? prefix : undefined
@@ -385,45 +396,56 @@ export class HarnessForge {
       }
       if (!await this.ledger.teardown(id)) return false
       this.ledger.persist()
-      // Its MCP sign-ins go too, as Claude Code's uninstall deletes "the plugin's stored options and secrets"; one kept
-      // per server URL stays while what is still installed, or a project's live server, uses that server.
-      try {
-        if (signedIn !== undefined && signedIn.length > 0) {
-          const inUse = [...this.ledger.live.keys()].map(other => this.remoteServerUrls(other))
-          if (!inUse.includes(undefined)) forgetSignIns(join(this.dataRoot, MCP_AUTH_DIRECTORY), signedIn, [...inUse.flatMap(urls => urls ?? []), ...this.lookup('mcp')?.remoteUrls() ?? []])
-        }
-      } catch (error: unknown) {
-        this.fault('mcp', error)
-      }
-      // Its receipts read as what they are: nothing of it is live, and undo answers none of them.
-      try {
-        retireReceipts(id, receiptsDirectory(this.statePath))
-      } catch (error: unknown) {
-        this.fault('ledger', error)
-      }
-      // Its options and secrets go whatever `keepData` says, as Claude Code's uninstall deletes them.
-      try {
-        await this.userConfig.remove(id)
-      } catch (error: unknown) {
-        this.fault('ledger', error)
-      }
-      forgetSensitiveDefaults(id)
-      if (options.keepData !== true) {
-        // A failure there leaves the removal done.
-        try {
-          removePluginData(pluginDataDir(this.dataRoot, id))
-        } catch (error: unknown) {
-          this.fault('ledger', error)
-        }
-      }
-      // A plugin fetched from the network takes its files with it; a failure there leaves the removal done.
-      try {
-        this.remote.released(id)
-      } catch (error: unknown) {
-        this.fault('remote', error)
-      }
+      await this.retired(id, options.keepData === true, signedIn)
+      // What it served that another copy has (the same skill or MCP server) mounts there now.
+      await this.ledger.releaseTwinsNow(id)
       return true
     })
+  }
+
+  /**
+   * What goes with a removed plugin besides its registrations (it is out of the ledger already): its MCP sign-ins no
+   * other plugin uses, its receipts, its options and secrets, its data folder unless `keepData`, and a fetched copy's
+   * files. `signedIn`: its servers' URLs, read before it was removed; unknown keeps every sign-in.
+   */
+  private async retired(id: string, keepData: boolean, signedIn?: string[]): Promise<void> {
+    // Its MCP sign-ins go too, as Claude Code's uninstall deletes "the plugin's stored options and secrets"; one kept
+    // per server URL stays while what is still installed, or a project's live server, uses that server.
+    try {
+      if (signedIn !== undefined && signedIn.length > 0) {
+        const inUse = [...this.ledger.live.keys()].map(other => this.remoteServerUrls(other))
+        if (!inUse.includes(undefined)) forgetSignIns(join(this.dataRoot, MCP_AUTH_DIRECTORY), signedIn, [...inUse.flatMap(urls => urls ?? []), ...this.lookup('mcp')?.remoteUrls() ?? []])
+      }
+    } catch (error: unknown) {
+      this.fault('mcp', error)
+    }
+    // Its receipts read as what they are: nothing of it is live, and undo answers none of them.
+    try {
+      retireReceipts(id, receiptsDirectory(this.statePath))
+    } catch (error: unknown) {
+      this.fault('ledger', error)
+    }
+    // Its options and secrets go whatever `keepData` says, as Claude Code's uninstall deletes them.
+    try {
+      await this.userConfig.remove(id)
+    } catch (error: unknown) {
+      this.fault('ledger', error)
+    }
+    forgetSensitiveDefaults(id)
+    if (!keepData) {
+      // A failure there leaves the removal done.
+      try {
+        removePluginData(pluginDataDir(this.dataRoot, id))
+      } catch (error: unknown) {
+        this.fault('ledger', error)
+      }
+    }
+    // A plugin fetched from the network takes its files with it; a failure there leaves the removal done.
+    try {
+      this.remote.released(id)
+    } catch (error: unknown) {
+      this.fault('remote', error)
+    }
   }
 
   /**
@@ -470,6 +492,20 @@ export class HarnessForge {
     return this.ledger.exclusive(() => this.ledger.retryNow(pluginId, componentId))
   }
 
+  /**
+   * Merge copies of one plugin migrated from several harnesses into `keep` (see `Ledger.mergeNow`): the others go, their
+   * options and switches carried over, their data folders kept: the one `keep` uses, and the others where they are.
+   * @returns the data folders no copy uses any more.
+   */
+  merge(keep: string, remove: readonly string[]): Promise<DataLeft[]> {
+    return this.ledger.exclusive(() => this.ledger.mergeNow(keep, remove))
+  }
+
+  /** Take a migrated plugin from another harness's copy of it (see `Ledger.switchNow`). */
+  switchOrigin(id: string, root: string, source: string): Promise<ApplyResult> {
+    return this.ledger.exclusive(() => this.ledger.switchNow(id, root, source))
+  }
+
   /** Keep a plugin its harness no longer runs as the person's own copy: it mounts again and follows no harness. */
   keep(id: string): Promise<ApplyResult> {
     return this.ledger.exclusive(() => this.ledger.keepNow(id))
@@ -502,14 +538,9 @@ export class HarnessForge {
     ledger.disposed = true
     ledger.cancelPrune()
     await ledger.queue.catch(() => undefined)
-    if (ledger.persistTimer !== undefined) {
-      clearTimeout(ledger.persistTimer)
-      ledger.persistTimer = undefined
-      ledger.persist()
-    }
+    await ledger.seal()
     // A withdrawal that fails here is recorded as a fault; the others still go.
     for (const id of [...ledger.live.keys()]) await ledger.teardown(id).catch(() => undefined)
     await this.projects.dispose()
   }
 }
-

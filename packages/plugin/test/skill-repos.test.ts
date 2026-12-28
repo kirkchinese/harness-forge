@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { HarnessForge } from '../src/forge/service.js'
-import { remoteErrorText } from '../src/client/discover.js'
+import { remoteErrorText } from '../src/client/market.js'
 import { CallError } from '../src/client/typert.js'
 import en from '../src/client/locale/en.json' with { type: 'json' }
 import zh from '../src/client/locale/zh.json' with { type: 'json' }
@@ -75,6 +75,32 @@ describe('Get plugins with a repository that is one skill', () => {
     expect(remoteErrorText(t(en) as never, cause)).toBe(`No plugin parts found at ${url}. Expected a plugin manifest, a skills folder or a SKILL.md.`)
     expect(remoteErrorText(t(zh) as never, cause)).toContain(url)
     expect(remoteErrorText(t(zh) as never, cause)).toContain('SKILL.md')
+  })
+
+  it('says a plugin that is only a manifest is empty, not that the source is wrong', async () => {
+    const instance = await forge()
+    // Cursor's Workday plugin: a manifest, a logo and a README.
+    const url = repo({ '.cursor-plugin/plugin.json': '{"name":"workday","displayName":"Workday","logo":"assets/logo.png"}', 'assets/logo.png': 'png', 'README.md': '# Workday\n' })
+    const refused = await instance.remote.prepare(url).catch((error: unknown) => error)
+    expect(refused).toMatchObject({ code: 'no-parts', at: url, plugin: 'workday', message: 'workday is empty: it has a manifest, but no skills, commands, agents, MCP servers, hooks or other parts. There is nothing to install.' })
+    const cause = new CallError((refused as Error).message, 'harness-forge/no-parts', { operation: 'remotePrepare', source: url, plugin: 'workday' })
+    expect(remoteErrorText(t(en) as never, cause)).toBe('workday is empty: it has a manifest, but no skills, commands, agents, MCP servers, hooks or other parts. There is nothing to install.')
+    expect(remoteErrorText(t(zh) as never, cause)).toBe('插件 workday 是空的：它有清单，但没有技能、命令、智能体、MCP 服务、钩子或其他部分，没有可以安装的内容。')
+  })
+
+  it('shows a Copilot plugin of only Copilot CLI extensions as parts that do not run in DSH, one per extension', async () => {
+    const instance = await forge()
+    // As GitHub's awesome-copilot marketplace publishes it.
+    const url = repo({
+      '.github/plugin/marketplace.json': JSON.stringify({ name: 'awesome', plugins: [{ name: 'accessibility-kanban', source: 'plugins/accessibility-kanban' }] }),
+      'plugins/accessibility-kanban/plugin.json': JSON.stringify({ $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'accessibility-kanban', version: '1.0.3' }),
+      'plugins/accessibility-kanban/com.github.copilot/extensions/accessibility-kanban/extension.json': '{}',
+      'plugins/accessibility-kanban/com.github.copilot/extensions/accessibility-kanban/extension.mjs': 'export {}\n',
+    })
+    const plan = await instance.remote.prepare(url, 'accessibility-kanban')
+    expect(plan).toMatchObject({ name: 'accessibility-kanban', harness: 'copilot-cli', total: 1, works: 0 })
+    expect(plan.parts.map(part => [part.kind, part.name])).toEqual([['other', 'copilot-extensions-accessibility-kanban']])
+    instance.remote.cancel(plan.token)
   })
 
   it('refuses to install a folder with no plugin parts', async () => {

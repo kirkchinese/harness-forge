@@ -10,17 +10,22 @@ import { homedir } from 'node:os'
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
-import { assess, claudeSettingsStatusLine, claudeStatusLineProvider, discoverPlugins, pluginId, type CompatibilityVector, type DiscoveredMarketplace, type DiscoveredPlugin, type DiscoveryWarning, type ForeignPlugin, type Gap, type PluginIdProblem, type SourceId } from '@kirkchinese/harness-forge-core'
-import { followedItemOf, itemOf, migratable, overviewOf, qualifyDuplicateNames, unreadableItemOf, type AdapterCoverage, type Overview, type OverviewItem } from './overview.js'
+import { assess, claudeSettingsStatusLine, claudeStatusLineProvider, defaultDiscoveryRoots, discoverPlugins, pluginId, type CompatibilityVector, type DiscoveredMarketplace, type DiscoveredPlugin, type DiscoveryWarning, type ForeignPlugin, type Gap, type PluginIdProblem, type SourceId } from '@kirkchinese/harness-forge-core'
+import { followedItemOf, itemOf, migratable, overviewOf, qualifyDuplicateNames, unreadableItemOf, type AdapterCoverage, type CapabilityResolver, type Overview, type OverviewItem } from './overview.js'
+import { capabilitySpec, registryOf, type CapabilityId, type CapabilityProvider } from '../capabilities/registry.js'
+import type { CapabilityPort } from '../forge/contract.js'
+import { capabilityNeed } from '../capabilities/detect.js'
+import { chosenProvider, connectorProvider, providersOf, type ProviderSources } from '../capabilities/providers.js'
 import { adapterCoverage, enabledAdapters, type PluginManagerLike } from './adapter-coverage.js'
 import { instructionSettings, readSettings, writeSettings, type HarnessSettings, type InstructionSettings } from './settings.js'
 import { messageOf } from '../shared/util.js'
 import { dshService, dshToolDefinitions, type DshService } from '../dsh/host.js'
-import type { HarnessForge } from '../forge/service.js'
+import type { DataLeft, HarnessForge } from '../forge/service.js'
 import type { InstalledPluginRecord } from '../forge/state.js'
 import { ownSettingsOf, type OwnSettings } from '../forge/hook-dependency.js'
 import { findBun } from '../opencode/bun.js'
 import { redactDeep } from '../shared/secret-values.js'
+import { groupDiscovered, listedFor, markSameText, markTwins, mergeOffers, type Listed } from './duplicates.js'
 
 /**
  * Harness Forge's own version, from its package.json: the nearest one up
@@ -44,6 +49,25 @@ function versionOf(specifier: string): string | undefined {
     return (createRequire(import.meta.url)(specifier) as { version?: string }).version
   } catch {
     return undefined
+  }
+}
+
+/** Whether a part's outcome says it runs now: set up, or seen running. */
+function running(outcome: { readonly status: string } | undefined): boolean {
+  return outcome?.status === 'mounted' || outcome?.status === 'verified'
+}
+
+/** The overview's resolver over providers found now: each capability's provider read once per overview. */
+export function capabilityResolver(sources: ProviderSources, startedAnyway?: (componentId: string) => boolean): CapabilityResolver {
+  const chosen = new Map<CapabilityId, CapabilityProvider | undefined>()
+  return {
+    ...(startedAnyway !== undefined ? { startedAnyway } : {}),
+    need: (plugin, component, settings) => capabilityNeed(plugin, component, { settings }),
+    provider: (capability) => {
+      if (!chosen.has(capability)) chosen.set(capability, chosenProvider(providersOf(capability, sources)))
+      return chosen.get(capability)
+    },
+    connector: service => connectorProvider(service, sources),
   }
 }
 
@@ -122,6 +146,7 @@ export class Workbench {
     readonly autoDiscover?: unknown
     readonly contextBudgetTokens?: unknown
     readonly instructions?: unknown
+    readonly statusLine?: unknown
   }): HarnessSettings {
     const current = this.settings()
     const roots = Array.isArray(input.discoveryRoots)
@@ -151,6 +176,9 @@ export class Workbench {
       autoDiscover,
       ...(contextBudgetTokens !== undefined ? { contextBudgetTokens } : {}),
       instructions,
+      ...(current.origins !== undefined ? { origins: current.origins } : {}),
+      // The status line row reads it from this file: on unless switched off.
+      ...((typeof input.statusLine === 'boolean' ? input.statusLine : current.statusLine !== false) ? {} : { statusLine: false }),
     }
     writeSettings(this.installs.statePath, next)
     return next
@@ -178,15 +206,21 @@ export class Workbench {
    * Discover plugin roots using the saved settings: the plugins each harness
    * installed and the person's own assets, never what a marketplace only offers.
    */
-  discover(): { settings: HarnessSettings; plugins: Array<DiscoveredPlugin & { installed: boolean }>; marketplaces: readonly DiscoveredMarketplace[]; missingRoots: readonly string[]; warnings: readonly DiscoveryWarning[] } {
+  /** What discovery finds; `defaultRoots` are the folders Harness Forge looks in by itself, which Settings shows apart when absent. */
+  discover(): { settings: HarnessSettings; plugins: Listed[]; marketplaces: readonly DiscoveredMarketplace[]; missingRoots: readonly string[]; warnings: readonly DiscoveryWarning[]; defaultRoots: readonly string[] } {
     const settings = this.settings()
     const result = discoverPlugins(settings.discoveryRoots)
     return {
       settings,
-      plugins: result.plugins.map(plugin => ({ ...plugin, installed: this.migrated(plugin) })),
+      // One item per plugin: the same plugin in several harnesses is listed once, with its copies (see `duplicates.ts`).
+      plugins: groupDiscovered(result.plugins.map((plugin) => {
+        const as = this.migratedAs(plugin)
+        return { ...plugin, installed: as !== undefined, ...(as !== undefined ? { installedAs: as } : {}) }
+      }), settings.origins),
       marketplaces: result.marketplaces,
       missingRoots: result.missingRoots,
       warnings: result.warnings,
+      defaultRoots: defaultDiscoveryRoots(),
     }
   }
 
@@ -196,18 +230,47 @@ export class Workbench {
    * no longer runs, or of one read through another harness, never makes a current install look migrated. A record
    * that follows no harness counts by its folder, and (unless the person kept it as their own copy) by its id.
    */
-  private migrated(plugin: DiscoveredPlugin): boolean {
+  private migratedAs(plugin: DiscoveredPlugin): string | undefined {
     for (const { record, unrecorded } of this.installs.live.values()) {
       if (unrecorded === true) continue
       const followed = record.harnessInstall
       if (followed !== undefined) {
-        if (record.keptAt === undefined && plugin.installKey !== undefined && followed.harness === plugin.source && followed.key === plugin.installKey && record.source === plugin.source) return true
+        if (record.keptAt === undefined && plugin.installKey !== undefined && followed.harness === plugin.source && followed.key === plugin.installKey && record.source === plugin.source) return record.id
         continue
       }
-      if (resolve(record.root) === resolve(plugin.root)) return true
-      if (record.keptAt === undefined && record.id === pluginId(plugin.source, plugin.name)) return true
+      if (resolve(record.root) === resolve(plugin.root)) return record.id
+      if (record.keptAt === undefined && record.id === pluginId(plugin.source, plugin.name)) return record.id
     }
-    return false
+    return undefined
+  }
+
+  /**
+   * Migrate a plugin found in several harnesses from `source`'s copy at `root` from now on (see `duplicates.ts`): the
+   * choice is saved, and a plugin migrated from another copy moves to this one, keeping its switches and options.
+   */
+  async chooseOrigin(root: string, source: SourceId): Promise<{ readonly switched: boolean; readonly dataLeft?: readonly DataLeft[] }> {
+    const listed = listedFor(this.discover().plugins, root)
+    const origin = listed?.origins?.find(item => resolve(item.root) === resolve(root) && item.source === source)
+    if (listed === undefined || origin === undefined) throw new Error(`no copy of a plugin found in several harnesses is at ${root} for ${source}`)
+    const current = this.settings()
+    const name = (listed.name).toLowerCase()
+    writeSettings(this.installs.statePath, { ...current, origins: { ...current.origins, [name]: source } })
+    if (listed.installedAs === undefined || (resolve(listed.root) === resolve(root) && listed.source === source)) return { switched: false }
+    const { dataLeft } = await this.forge.switchOrigin(listed.installedAs, root, source)
+    return { switched: true, ...(dataLeft !== undefined && dataLeft.length > 0 ? { dataLeft } : {}) }
+  }
+
+  /**
+   * Merge plugins an older Harness Forge migrated from several harnesses (an overview's `merges` offer) into `keep`.
+   * @returns the data folders no copy uses any more.
+   */
+  async merge(keep: string, remove: readonly string[]): Promise<readonly DataLeft[]> {
+    const offer = mergeOffers(this.installs.duplicates(), this.settings().origins).find(item => [item.keep.id, ...item.remove.map(other => other.id)].includes(keep))
+    const copies = new Set(offer === undefined ? [] : [offer.keep.id, ...offer.remove.map(other => other.id)])
+    // Only copies of one plugin merge: an id that is not one of them is refused, not removed.
+    const stray = remove.find(id => !copies.has(id))
+    if (offer === undefined || stray !== undefined) throw new Error(`${stray ?? keep} is not a copy of the same plugin as ${keep}`)
+    return this.forge.merge(keep, remove)
   }
 
   /** The local marketplaces the harnesses added: under "Get plugins", each plugin installed on its own after the confirmation. */
@@ -298,7 +361,7 @@ export class Workbench {
 
   /** Scan the roots the overview lists, and attribute the user's configured status line. */
   private overviewSources(requiredId?: string) {
-    const scanned: Array<{ plugin: ForeignPlugin; record?: InstalledPluginRecord; enabled?: boolean; enabledUnknown?: PluginIdProblem }> = []
+    const scanned: Array<{ plugin: ForeignPlugin; record?: InstalledPluginRecord; enabled?: boolean; enabledUnknown?: PluginIdProblem; listed?: Listed }> = []
     const unreadable: OverviewItem[] = []
     for (const record of this.installs.list()) {
       if (!existsSync(record.root)) {
@@ -315,13 +378,15 @@ export class Workbench {
         unreadable.push(unreadableItemOf(record, messageOf(error)))
       }
     }
-    for (const found of this.discover().plugins) {
+    const listed = this.discover().plugins
+    for (const found of listed) {
       if (found.installed) continue
       try {
         scanned.push({
           plugin: this.installs.scan(found.root, found.source),
           ...(found.enabled !== undefined ? { enabled: found.enabled } : {}),
           ...(found.enabledUnknown !== undefined ? { enabledUnknown: found.enabledUnknown } : {}),
+          listed: found,
         })
       } catch {
         // An unreadable root has nothing to show.
@@ -329,6 +394,8 @@ export class Workbench {
     }
     const settings = scanned.map(({ plugin }) => claudeSettingsStatusLine(plugin)).find(item => item !== undefined)
     const provider = settings === undefined ? undefined : claudeStatusLineProvider(settings.command, scanned.map(({ plugin }) => plugin), homedir())
+    // A migrated plugin's copies in other harnesses are those of the item discovery lists it as.
+    for (const item of scanned) if (item.record !== undefined) item.listed = listed.find(found => found.installedAs === item.record!.id)
     if (provider === undefined || settings === undefined) return { scanned, unreadable }
     const source = scanned.find(item => item.plugin === provider.plugin)!
     if (!source.plugin.components.some(part => part.id === provider.component.id)) {
@@ -352,10 +419,74 @@ export class Workbench {
     })
   }
 
+  /**
+   * Where the providers of capabilities are found now (see `capabilities/providers.ts`): what rows registered, DSH's
+   * services, the adapters on disk and those DSH runs, and the migrated plugins with the parts that run.
+   * @param plugins - the migrated plugins, when the caller has read them already.
+   */
+  async providerSources(plugins?: ProviderSources['plugins']): Promise<ProviderSources> {
+    const enabled = await this.enabledAdapters()
+    const onDisk = this.adapters()
+    const lookup = typeof this.forge.lookup === 'function' ? (row: 'skills' | 'commands' | 'agents') => this.forge.lookup(row) : () => undefined
+    return {
+      registered: registryOf(this.forge).all(),
+      service: name => dshService(this.forge.ctx, name),
+      adapters: [...onDisk.filter(adapter => !enabled.some(other => other.name === adapter.name)), ...enabled],
+      ready: new Set(enabled.map(adapter => adapter.name)),
+      plugins: plugins ?? this.livePlugins(),
+      toolNotes: (['skills', 'commands', 'agents'] as const).some(row => lookup(row) !== undefined),
+      platform: process.platform,
+    }
+  }
+
+  /** The migrated plugins as read now, and whether each part runs. */
+  private livePlugins(): ProviderSources['plugins'] {
+    return [...this.installs.live.values()].flatMap(({ record, outcomes }) => {
+      try {
+        const plugin = this.installs.scan(record.root, record.source)
+        return [{ plugin, running: (componentId: string) => running(outcomes.get(componentId)) }]
+      } catch {
+        return []
+      }
+    })
+  }
+
+  /** The providers of one capability here, in use first (see `capabilities/providers.ts`). */
+  async providers(capability: CapabilityId): Promise<CapabilityProvider[]> {
+    return providersOf(capability, await this.providerSources())
+  }
+
+  /**
+   * The capability a part is ported as ("Fill with AI" works per capability), with every listed plugin that needs it
+   * and the provider there already is, if any (which is reused instead of writing another). Undefined when the part
+   * is ported on its own: it needs no capability, only the tool-name note, or one no adapter may provide.
+   */
+  async capabilityPort(pluginId: string, componentId: string): Promise<{ readonly port: CapabilityPort; readonly provider?: CapabilityProvider } | undefined> {
+    const { plugin } = this.findPlugin(pluginId)
+    const component = plugin.components.find(item => item.id === componentId)
+    if (component === undefined) throw new Error(`${plugin.name} has no part ${componentId}`)
+    const settingsOf = (source: string): ForeignPlugin | undefined => typeof this.forge.ownSettings === 'function' ? this.forge.ownSettings(source).plugin : undefined
+    const capability = capabilityNeed(plugin, component, { settings: settingsOf(plugin.source) })?.capability
+    if (capability === undefined || capability === 'tool-names' || capabilitySpec(capability)?.portable === false) return undefined
+    const needs = this.overviewSources().scanned.flatMap(({ plugin: other, record }) => {
+      const disabled = new Set(record?.disabled ?? [])
+      const components = other.components.filter(part => !disabled.has(part.id) && capabilityNeed(other, part, { settings: settingsOf(other.source) })?.capability === capability)
+      return components.length > 0 ? [{ plugin: other, components }] : []
+    })
+    const provider = chosenProvider(await this.providers(capability))
+    return { port: { capability, needs }, ...(provider !== undefined ? { provider } : {}) }
+  }
+
   /** The workbench's plain-language view of every harness: see `overview.ts`. */
   async overview(): Promise<Overview> {
-    const adapters = await this.enabledAdapters()
     const { scanned, unreadable, link } = this.overviewSources()
+    const sources = await this.providerSources(scanned.flatMap(({ plugin, record }) => {
+      const outcomes = record === undefined ? undefined : this.installs.live.get(record.id)?.outcomes
+      return outcomes === undefined ? [] : [{ plugin, running: (componentId: string) => running(outcomes.get(componentId)) }]
+    }))
+    const adapters = sources.adapters.filter(adapter => sources.ready.has(adapter.name))
+    const started = new Set([...this.installs.live.values()].flatMap(({ record }) => record.startAnyway ?? []))
+    const capabilities = capabilityResolver(sources, componentId => started.has(componentId))
     // The person's own settings of each harness, read where that harness keeps them whether or not discovery lists
     // that folder (the same reading the Get plugins confirmation and the hooks row use): what its plugins' hooks may
     // call MCP servers from.
@@ -366,19 +497,28 @@ export class Workbench {
     }
     const mcp = typeof this.forge.lookup === 'function' ? this.forge.lookup('mcp') : undefined
     const serverTools = (componentId: string): readonly string[] | undefined => mcp?.serverTools?.(componentId)
-    const items = scanned.map(({ plugin, record, enabled, enabledUnknown }) => {
+    const plugins = new Map<OverviewItem, ForeignPlugin>()
+    const items = scanned.map(({ plugin, record, enabled, enabledUnknown, listed }) => {
       // Its saved options, sensitive ones included: the ledger read them when it applied the plugin.
       // Its mounted MCP servers' tools, which its skills may name: the MCP row knows those it can read.
-      const item = itemOf(plugin, record, adapters, ownSettings(plugin.source), record !== undefined ? this.forge.userConfig?.saved(plugin.id) ?? {} : {}, serverTools)
-      if (item.installed) return item
-      return enabled === false ? { ...item, enabled: false as const } : enabledUnknown !== undefined ? { ...item, enabledUnknown } : item
+      const read = itemOf(plugin, record, adapters, ownSettings(plugin.source), record !== undefined ? this.forge.userConfig?.saved(plugin.id) ?? {} : {}, serverTools, capabilities)
+      const copies = { ...(listed?.origins !== undefined ? { origins: listed.origins } : {}), ...(listed?.alike !== undefined ? { alike: listed.alike } : {}) }
+      const item: OverviewItem = record !== undefined ? { ...read, ...copies } : enabled === false ? { ...read, ...copies, enabled: false as const } : enabledUnknown !== undefined ? { ...read, ...copies, enabledUnknown } : { ...read, ...copies }
+      plugins.set(item, plugin)
+      return item
     })
-    const marked = [...items, ...unreadable].map((item) => {
+    // The parts of what is not migrated yet that another copy would serve (see `duplicates.ts`).
+    const twins = typeof this.installs.twinFor === 'function' ? markTwins(items, plugins, (plugin, component) => this.installs.twinFor(plugin, component)) : items
+    // Instructions whose text the system prompt has already: the context row adds them once.
+    const prompt = typeof this.forge.lookup === 'function' ? this.forge.lookup('context')?.promptTexts?.() : undefined
+    const twinned = prompt === undefined ? twins : markSameText(twins, new Map([...plugins].map(([item, plugin]) => [twins[items.indexOf(item)] ?? item, plugin])), prompt)
+    const marked = [...twinned, ...unreadable].map((item) => {
       if (!item.installed) return item
       const followed = followedItemOf(item, this.installs.live.get(item.id)?.record, !existsSync(item.root))
       return this.fetched(item.root) ? { ...followed, fetched: true as const } : followed
     })
-    return redactDeep(overviewOf(qualifyDuplicateNames(marked), link))
+    const merges = typeof this.installs.duplicates === 'function' ? mergeOffers(this.installs.duplicates(), this.settings().origins) : []
+    return redactDeep({ ...overviewOf(qualifyDuplicateNames(marked), link), ...(merges.length > 0 ? { merges } : {}) })
   }
 
   /** Read-only workbench diagnostics: host services, mounts, tool budget and row failures. */

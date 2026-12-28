@@ -1,25 +1,26 @@
 ---
 name: harness-forge
-description: Bring Claude Code, Codex and OpenCode plugins into DSH and report what works. Use when the user mentions a plugin, skill, hook, MCP server, agent or command from another harness, or asks why an imported one does not behave as before.
+description: Bring plugins of Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Copilot CLI and Kimi Code into DSH and report what works. Use when the user mentions a plugin, skill, hook, MCP server, agent or command from another harness, or asks why an imported one does not behave as before.
 ---
 
 # Harness Forge
 
-Harness Forge installs plugins written for Claude Code, Codex and OpenCode into DSH without changing them, and records what each part actually did at runtime.
+Harness Forge installs plugins written for other coding agents into DSH without changing them, and records what each part actually did at runtime.
 
 ## Tools
 
 | Tool | Use it to |
 |---|---|
-| `harness_discover` | List the user's own `~/.claude` and `~/.codex` assets and the plugin roots found under `~/.claude/plugins`, `~/.codex/plugins` and the OpenCode plugin directories, with an `installed` flag. |
+| `harness_discover` | List the user's own settings of each harness (`claude-code:user`, `codex:user`, …) and the plugins installed in each, with an `installed` flag. A plugin found in several harnesses is listed once, with its other copies. |
 | `harness_scan` | Read one plugin root and list its components (skills, commands, agents, hooks, MCP servers, code, UI, unmapped parts). Writes nothing. |
 | `harness_plan` | Show the actions an install would take. |
 | `harness_install` | Install one plugin root. Everything mounts immediately. |
 | `harness_status` | Installed plugins, each component's status, runtime observations and gaps. |
 | `harness_capabilities` | The installed capability catalog and its context cost. |
 | `harness_mcp_login` | Sign in to a remote MCP server that needs OAuth. |
+| `harness_verify_port` | Check that an installed adapter covers the part or provides the capability it was written for. |
 
-The user can do the same from the **Harness** sidebar panel or with `/harness status | list | scan <path> | plan <path> | import <path> | undo <receipt> | remove <plugin-id>`.
+The user can do the same from **Harness Forge** in the sidebar or with `/harness status | list | scan <path> | plan <path> | import <path> | undo <receipt> | remove <plugin-id>`.
 
 ## How imported parts appear in DSH
 
@@ -30,7 +31,8 @@ The user can do the same from the **Harness** sidebar panel or with `/harness st
 - **Hooks** run on their own: Claude and Codex tool names (`Bash`, `Write`, `apply_patch`, …) are matched against the DSH tools that do the same work.
 - **Claude Code mods** (a plugin's `hooks.json` `modules`) run in DSH sessions: their hooks see prompts, tool calls and checks, commands, turns and subagent spawns; what they draw appears as a band above the prompt and as panes, and their buttons work.
 - **OpenCode code plugins** run in Bun as in OpenCode, with their `client`, hooks (`chat.message`, `tool.execute.before/after`, `permission.ask`, `shell.env`, `command.execute.before`, events) and tools under their original names.
-- **The user's own assets** come over as they are: `~/.claude` (skills, agents, commands, output styles, settings, MCP servers) and `~/.codex` (skills, `/prompts:<name>` prompts, agent roles, `config.toml` MCP servers and `notify`, `rules` as permission rules, `AGENTS.md`).
+- **The user's own assets** come over as they are: `~/.claude` (skills, agents, commands, output styles, settings, MCP servers) and `~/.codex` (skills, `/prompts:<name>` prompts, agent roles, `config.toml` MCP servers and `notify`, `rules` as permission rules, `AGENTS.md`); of the other harnesses, MCP servers, skills, agents, commands and global instructions.
+- **Language servers** of Claude Code plugins answer through the `LSP` tool, in folders the user trusts. A Claude Code **status line** shows under the message box.
 
 ## Reading a status
 
@@ -39,9 +41,9 @@ Each component has a status:
 - `verified`: it ran in this DSH and every recorded run succeeded.
 - `mounted`: it is installed and has not run yet.
 - `failed`: installing it failed, or its latest run failed. The `observations` list names the event or tool and the error.
-- `skipped`: DSH has no equivalent; the gap list says why.
+- `skipped`: DSH has no equivalent, or another copy already provides it, or it works only inside its own app; the message says which.
 - `inactive`: the Harness Forge row that runs this kind of part is turned off in the profile.
 
-Gaps name what does not carry over: hook events DSH never raises, events that run but cannot block, handler types that are not executed, LSP servers, app connectors and other unmapped parts.
+Gaps name what does not carry over: hook events DSH never raises, events that run but cannot block, handler types that are not executed, hooks of Gemini CLI, Cursor, Copilot CLI and Kimi Code, app connectors and other unmapped parts.
 
 When you report on a plugin, say which parts are verified, which only mounted, which failed with the recorded error, and which gaps apply. For a gap the user needs closed, point them to **Fill with AI** on that part in the Harness Forge panel: it opens a session in DSH's creation mode with a brief of the gap, and that session writes and installs a local adapter plugin.

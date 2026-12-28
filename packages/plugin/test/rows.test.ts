@@ -17,6 +17,8 @@ import * as mods from '../src/mods/row.js'
 import * as opencode from '../src/opencode/row.js'
 import * as sessions from '../src/sessions/row.js'
 import * as context from '../src/context/row.js'
+import * as statusline from '../src/statusline/row.js'
+import * as lsp from '../src/lsp/row.js'
 
 /** Every capability row, by name, with the kinds it mounts and whether it offers an API. */
 const ROWS: Record<string, { readonly module: object; readonly kinds: readonly MountKind[]; readonly api?: keyof RowApis }> = {
@@ -31,6 +33,8 @@ const ROWS: Record<string, { readonly module: object; readonly kinds: readonly M
   opencode: { module: opencode, kinds: ['opencode-plugin'] },
   sessions: { module: sessions, kinds: [], api: 'sessions' },
   context: { module: context, kinds: [], api: 'context' },
+  statusline: { module: statusline, kinds: ['statusline'] },
+  lsp: { module: lsp, kinds: ['lsp'] },
 }
 
 let home: string

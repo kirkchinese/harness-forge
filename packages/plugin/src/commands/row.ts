@@ -10,6 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 import { HarnessError, kebabCase, uniqueName } from '@kirkchinese/harness-forge-core'
 import { commandDefinition, type CommandHost } from './definition.js'
+import { knownTools } from '../capabilities/tool-names.js'
 import { interceptCommands } from '../dsh/commands.js'
 import { dshService } from '../dsh/host.js'
 import type { CommandsApi, Disposer, MountScope } from '../forge/contract.js'
@@ -67,6 +68,7 @@ export function startCommands(ctx: Context, forge: HarnessForge): Disposer {
     directory: (agent, signal) => forge.directory(agent, signal),
     observe: (componentId, ok, detail) => { forge.observe(componentId, 'command', ok, detail) },
     trust: dir => forge.projects.trust.state(dir),
+    tools: () => knownTools(ctx),
     beforeSubmit: (agent, command, prompt) => beforeSubmit === undefined ? Promise.resolve([prompt]) : beforeSubmit(agent, command, prompt),
   }
   const api: CommandsApi = {
@@ -82,6 +84,7 @@ export function startCommands(ctx: Context, forge: HarnessForge): Disposer {
       beforeSubmit = hook
       return () => { if (beforeSubmit === hook) beforeSubmit = undefined }
     },
+    outputStyle: () => outputStyles.current()?.name ?? 'default',
   }
 
   const parts = new Parts(ctx, forge, 'commands')
@@ -116,6 +119,7 @@ export function startCommands(ctx: Context, forge: HarnessForge): Disposer {
         dataDir,
         foreignName,
         pluginId: plugin.id,
+        harness: plugin.source,
         scope: templateScope(plugin),
         ...(projectRoot !== undefined ? { projectRoot } : {}),
         ...(hookTable !== undefined ? { hooks: hookTable } : {}),

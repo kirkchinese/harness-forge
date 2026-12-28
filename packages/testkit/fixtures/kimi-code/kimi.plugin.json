@@ -1,0 +1,12 @@
+{
+  "name": "e2e-kimi",
+  "version": "1.0.0",
+  "skills": "./skills/",
+  "mcpServers": {
+    "kimi-echo": {
+      "command": "node",
+      "args": ["./mcp/server.mjs"],
+      "env": { "E2E_MCP_LOG": "kimi-echo.jsonl" }
+    }
+  }
+}

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
@@ -10,6 +10,8 @@ import { HandlerRunner } from '../src/hooks/runner.js'
 import type { ForeignShell } from '../src/hooks/shell.js'
 import { renderBody } from '../src/shared/render.js'
 import { expandRule } from '../src/shared/invocation.js'
+import { parseServerConfig } from '../src/lsp/config.js'
+import { LspServers } from '../src/lsp/servers.js'
 import {
   environmentDialect,
   ensurePluginData,
@@ -119,6 +121,44 @@ describe('the runtime environment contract', () => {
     expect(config['env']).toMatchObject({ BASE: at.projectDir })
   })
 
+  it('expands Cursor\'s interpolation and plugin root, and ${env:NAME} from the environment', () => {
+    const at = places()
+    process.env['CURSOR_TEST_TOKEN'] = 'secret'
+    try {
+      const server = mcp({ transport: 'stdio', command: '${CURSOR_PLUGIN_ROOT}${/}bin', args: ['${workspaceFolder}${pathSeparator}x', '${workspaceFolderBasename}', '${userHome}', '${env:CURSOR_TEST_UNSET}', '${HOME}'], env: { TOKEN: '${env:CURSOR_TEST_TOKEN}' } })
+      const config = mcpClientConfig(server, 'demo', { ...at, dialect: environmentDialect('cursor') })
+      expect(config['command']).toBe(join(at.pluginRoot, 'bin'))
+      expect(config['args']).toEqual([join(at.projectDir, 'x'), 'project', homedir(), '', '${HOME}'])
+      expect(config['env']).toMatchObject({ TOKEN: 'secret' })
+      // `${env:NAME}` is Cursor's alone: Claude Code keeps it as written.
+      const claude = mcpClientConfig(mcp({ transport: 'streamable-http', url: 'https://example.com', headers: { A: '${env:CURSOR_TEST_TOKEN}' } }), 'demo', { ...at, dialect: 'claude-code' })
+      expect(claude['headers']).toEqual({ A: '${env:CURSOR_TEST_TOKEN}' })
+    } finally {
+      delete process.env['CURSOR_TEST_TOKEN']
+    }
+  })
+
+  it('gives a Copilot CLI stdio server its root and data directory, and reads ${VAR:-default}', () => {
+    const at = places()
+    const server = mcp({ transport: 'stdio', command: 'node', args: ['${PLUGIN_ROOT}/server.js', '${COPILOT_PLUGIN_DATA}', '${COPILOT_TEST_UNSET:-fallback}'] })
+    const config = mcpClientConfig(server, 'demo', { ...at, dialect: environmentDialect('copilot-cli') })
+    expect(config['args']).toEqual([`${at.pluginRoot}/server.js`, at.dataDir, 'fallback'])
+    expect(config['env']).toMatchObject({ PLUGIN_ROOT: at.pluginRoot, PLUGIN_DATA: at.dataDir })
+  })
+
+  it('reads a Kimi Code bearer token from the environment and nothing else in its fields', () => {
+    const at = places()
+    process.env['KIMI_TEST_TOKEN'] = 'token'
+    try {
+      const remote = mcpClientConfig(mcp({ transport: 'streamable-http', url: 'https://example.com/${KIMI_TEST_TOKEN}', headers: { Authorization: 'Bearer ${KIMI_TEST_TOKEN}' } }), 'demo', { ...at, dialect: environmentDialect('kimi-code') })
+      expect(remote).toMatchObject({ url: 'https://example.com/${KIMI_TEST_TOKEN}', headers: { Authorization: 'Bearer token' } })
+      const local = mcpClientConfig(mcp({ transport: 'stdio', command: 'node', args: ['${PLUGIN_ROOT}'] }), 'demo', { ...at, dialect: environmentDialect('kimi-code') })
+      expect(local['args']).toEqual(['${PLUGIN_ROOT}'])
+    } finally {
+      delete process.env['KIMI_TEST_TOKEN']
+    }
+  })
+
   describe.each(runs)('$dialect $kind', ({ dialect, kind, contract }) => {
     it.each(VARIABLES)('expands and exports %s as declared', async (variable) => {
       const at = places()
@@ -155,6 +195,18 @@ describe('the runtime environment contract', () => {
         expect(existsSync(at.dataDir)).toBe(true)
       } else if (kind === 'invocation-rule') {
         expect(expandRule(`Read(${reference}/**)`, at)).toBe(`Read(${expected(contract, variable, at, 'forward')}/**)`)
+      } else if (kind === 'lsp') {
+        // The LSP row starts a server for the session's root, which is `${CLAUDE_PROJECT_DIR}`.
+        const servers = new LspServers({ environment: extra => ({ ...extra }), observe: () => undefined })
+        const config = parseServerConfig({ command: 'node', args: [reference], env: { PROBE: reference }, extensionToLanguage: { '.x': 'x' } })
+        if ('invalid' in config) throw new Error(config.invalid)
+        const { launch } = servers.instance({ componentId: 'demo:other:lsp-server-x', pluginName: 'demo', name: 'x', config, places: { pluginRoot: at.pluginRoot, dataDir: at.dataDir, options: {} } }, at.projectDir)
+        expect(launch.args[0]).toBe(expected(contract, variable, at))
+        expect(launch.env['PROBE']).toBe(expected(contract, variable, at))
+        const { PROBE: _probe, ...exported } = launch.env
+        expect(ownNames(exported)).toEqual([...contract.exports].sort())
+        for (const name of contract.exports) expect(exported[name]).toBe(variableValue(name, at))
+        await servers.dispose()
       } else {
         // A part whose harness gives it no variables: nothing resolves and nothing is exported.
         expect(contract.fields).toEqual([])

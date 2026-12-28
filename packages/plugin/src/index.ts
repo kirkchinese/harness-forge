@@ -63,7 +63,7 @@ const COMMAND_HINT = '<status|list|scan|plan|import|undo|remove|roots|login> [ar
 function harnessCommand(service: HarnessForge, workbench: Workbench): CommandDefinition {
   return {
     name: 'harness',
-    description: 'Scan, install and inspect foreign Claude Code / Codex / OpenCode plugins',
+    description: 'Scan, install and inspect plugins of other coding agents (Claude Code, Codex, …)',
     input: { hint: COMMAND_HINT },
     handler: async (invocation: CommandInvocation) => {
       const input = invocation.rawInput.trim()

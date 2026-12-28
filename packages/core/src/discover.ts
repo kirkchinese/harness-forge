@@ -13,6 +13,7 @@ import { countComponents, type ComponentCounts, type ForeignPlugin, type SourceI
 import { detectDialect, dialects, FALLBACK_SOURCE, isPluginRoot } from './dialects/registry.js'
 import type { Dialect } from './dialects/types.js'
 import type { PluginIdProblem } from './dialects/opencode/plugin-id.js'
+import { identityOf, type PluginIdentity } from './identity.js'
 
 /** One discovered plugin root. */
 export interface DiscoveredPlugin {
@@ -40,6 +41,11 @@ export interface DiscoveredPlugin {
   readonly marketplace?: string
   /** What its harness knows an installed plugin by, across updates (see `HarnessPluginEntry.key`). */
   readonly installKey?: string
+  /**
+   * What tells it from another plugin (see `identity.ts`): the same plugin found in another harness is one item. Absent
+   * for the person's own assets, whose parts are compared one by one instead.
+   */
+  readonly identity?: PluginIdentity
 }
 
 /** A marketplace a harness added, with a local copy: its plugins are offers, installed one by one, never discovered. */
@@ -110,6 +116,7 @@ export function discoverPlugins(roots: readonly string[], options: DiscoverOptio
       return undefined
     }
   }
+  const covered = new Set<string>()
   const add = (plugin: DiscoveredPlugin): void => {
     if (seen.has(plugin.root)) return
     seen.add(plugin.root)
@@ -124,6 +131,7 @@ export function discoverPlugins(roots: readonly string[], options: DiscoverOptio
       const enablement = guarded(dialect, 'user assets', () => dialect.user!.enablement?.(home))
       const state = enablement === undefined ? {} : 'enabledUnknown' in enablement ? { enabledUnknown: enablement.enabledUnknown } : enablement.enabled ? {} : { enabled: false }
       add({ ...summarize(user, 'user'), ...state })
+      for (const folder of dialect.user.covers?.(home) ?? []) covered.add(resolve(folder))
     }
     const recorded = dialects().find(dialect => dialect.harnessPlugins?.roots(home).some(path => resolve(path) === root) === true)
     // A harness's record can name plugins outside a folder that does not exist (OpenCode's configured packages).
@@ -133,7 +141,7 @@ export function discoverPlugins(roots: readonly string[], options: DiscoverOptio
       // What could not be read is said, not passed over: the plugins it would have listed are missing from this view.
       for (const message of [...listed?.unread ?? [], ...(listed?.unresolved ?? []).map(item => item.message)]) warnings.push({ source: recorded.id, message })
       for (const entry of listed?.entries ?? []) {
-        const discovered = scanned(recorded, entry.root)
+        const discovered = scanned(recorded, entry.root, entry.key)
         if (discovered === undefined) continue
         add({
           ...discovered,
@@ -151,13 +159,15 @@ export function discoverPlugins(roots: readonly string[], options: DiscoverOptio
     }
     if (isDirectory(root)) walk(root, 0, maxDepth, excluded, seen, plugins, warnings)
   }
-  plugins.sort((a, b) => ORIGIN_ORDER[a.origin] - ORIGIN_ORDER[b.origin] || a.name.localeCompare(b.name, 'en') || a.root.localeCompare(b.root, 'en'))
-  return { plugins, marketplaces, roots: roots.map(root => resolve(root)), missingRoots: missing, warnings }
+  // The person's own assets win over the same folder read on its own (see `covers`).
+  const listed = plugins.filter(plugin => plugin.origin === 'user' || !covered.has(resolve(plugin.root)))
+  listed.sort((a, b) => ORIGIN_ORDER[a.origin] - ORIGIN_ORDER[b.origin] || a.name.localeCompare(b.name, 'en') || a.root.localeCompare(b.root, 'en'))
+  return { plugins: listed, marketplaces, roots: roots.map(root => resolve(root)), missingRoots: missing, warnings }
 }
 
 const ORIGIN_ORDER: Readonly<Record<DiscoveredPlugin['origin'], number>> = { user: 0, installed: 1, directory: 2 }
 
-function summarize(plugin: ForeignPlugin, origin: DiscoveredPlugin['origin']): DiscoveredPlugin {
+function summarize(plugin: ForeignPlugin, origin: DiscoveredPlugin['origin'], installKey?: string): DiscoveredPlugin {
   return {
     root: plugin.root,
     name: plugin.name,
@@ -168,6 +178,7 @@ function summarize(plugin: ForeignPlugin, origin: DiscoveredPlugin['origin']): D
     ...(plugin.description !== undefined ? { description: plugin.description } : {}),
     components: countComponents(plugin.components),
     origin,
+    ...(origin === 'user' ? {} : { identity: identityOf(plugin, installKey) }),
   }
 }
 
@@ -213,10 +224,10 @@ function empty(plugin: DiscoveredPlugin): boolean {
 }
 
 /** A plugin the harness installed, read as that harness's: Codex keeps a plugin with a Claude manifest too, say. */
-function scanned(dialect: Dialect, root: string): DiscoveredPlugin | undefined {
+function scanned(dialect: Dialect, root: string, installKey: string): DiscoveredPlugin | undefined {
   if (!isDirectory(root)) return undefined
   try {
-    return summarize(dialect.scan(root), 'directory')
+    return summarize(dialect.scan(root), 'directory', installKey)
   } catch {
     return undefined
   }

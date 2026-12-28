@@ -5,6 +5,7 @@
  * @module @kirkchinese/harness-forge
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { contextListen, installBundleWatched } from '../dsh/bundle-install.js'
 import { dshService } from '../dsh/host.js'
 
 /** Its npm package, which is also its bundle name. */
@@ -50,7 +51,8 @@ interface ChangeResult {
 
 interface PluginManager {
   listBundles(): Promise<ReadonlyArray<{ readonly name: string; readonly enabled: boolean; readonly installed?: boolean }>>
-  installBundle(spec: string, options?: { enabled?: boolean }): Promise<ChangeResult>
+  installBundle(spec: string, options?: { enabled?: boolean; requestId?: string }): Promise<ChangeResult>
+  cancelInstall?(requestId: string): Promise<{ readonly status: string }>
   setBundleEnabled(name: string, enabled: boolean): Promise<ChangeResult>
 }
 
@@ -73,7 +75,7 @@ export async function installChatImport(ctx: Context): Promise<ChatImportInstall
   const listed = typeof manager.listBundles === 'function' ? (await manager.listBundles()).find(bundle => bundle.name === CHAT_IMPORT_PACKAGE) : undefined
   const result = listed !== undefined && listed.installed !== false && typeof manager.setBundleEnabled === 'function'
     ? await manager.setBundleEnabled(CHAT_IMPORT_PACKAGE, true)
-    : await manager.installBundle(CHAT_IMPORT_PACKAGE, { enabled: true })
+    : await installBundleWatched(manager as PluginManager, contextListen(ctx), CHAT_IMPORT_PACKAGE, { enabled: true })
   // A profile whose other entries fail to activate reports that as the change's error too; dsh-chat-import itself
   // was added when the manager names it as the bundle, or when its service runs.
   const added = result.bundle === CHAT_IMPORT_PACKAGE || chatImportRunning(ctx)

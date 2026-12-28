@@ -7,7 +7,7 @@
 import type { SourceFingerprint } from './contracts.js'
 
 /** A supported foreign harness ecosystem. */
-export type SourceId = 'claude-code' | 'codex' | 'opencode' | 'gemini-cli' | (string & {})
+export type SourceId = 'claude-code' | 'codex' | 'opencode' | 'gemini-cli' | 'cursor' | 'copilot-cli' | 'kimi-code' | (string & {})
 
 /** The manifest convention a plugin was read through. */
 export type ManifestKind =
@@ -17,6 +17,9 @@ export type ManifestKind =
   | 'codex'
   | 'opencode'
   | 'gemini-cli'
+  | 'cursor'
+  | 'copilot-cli'
+  | 'kimi-code'
   | 'package'
   | 'unknown'
 
@@ -76,6 +79,12 @@ export interface ForeignPlugin {
   readonly warnings: readonly PluginWarning[]
   /** Raw manifest value retained for diagnostics and future upgrades. */
   readonly manifest: Readonly<Record<string, unknown>>
+  /**
+   * Component ids an earlier Harness Forge gave parts of this plugin, by the id they have now: a ledger written then
+   * keeps what it recorded about a part (its switch, its outcome) under the id it knew it by (`Ledger.applyNow`).
+   * Only a part whose id changed is listed.
+   */
+  readonly formerIds?: Readonly<Record<string, string>>
 }
 
 /** A non-fatal problem found while reading a plugin. */
@@ -194,9 +203,11 @@ export interface CommandComponent extends ComponentBase {
   /**
    * The placeholder language of the body: Claude's (`$ARGUMENTS`, `$0`…,
    * named `arguments`, `!` commands, `@` files; the default) or Codex's
-   * custom prompts (`$1`…`$9`, `$ARGUMENTS`, `$NAME` from `NAME=value`, `$$`).
+   * custom prompts (`$1`…`$9`, `$ARGUMENTS`, `$NAME` from `NAME=value`, `$$`),
+   * or Gemini CLI's TOML commands (`{{args}}`, `!{…}` shell injection, `@{…}`
+   * file injection; https://geminicli.com/docs/cli/custom-commands/).
    */
-  readonly syntax?: 'claude' | 'codex'
+  readonly syntax?: 'claude' | 'codex' | 'gemini'
   readonly bodyPath: string
   readonly body: string
   readonly frontmatter: Readonly<Record<string, unknown>>
@@ -215,8 +226,12 @@ export interface BlockedHandler {
   readonly event: string
   /** The handler's command, to tell it from the others of the event. */
   readonly command: string
-  readonly code: 'user-config-undeclared'
-  /** The `${user_config.KEY}` references to options the manifest never declares, as written. */
+  /**
+   * `user-config-undeclared`: it uses an option the manifest never declares; `user-config-shell-form`: its command runs
+   * through a shell and references `${user_config.*}`, which Claude Code refuses since v2.1.207.
+   */
+  readonly code: 'user-config-undeclared' | 'user-config-shell-form'
+  /** The `${user_config.KEY}` references that block it, as written. */
   readonly options: readonly string[]
 }
 
@@ -238,9 +253,10 @@ export interface HookComponent extends ComponentBase {
   readonly mcpServers?: readonly string[]
   /**
    * The handlers Harness Forge does not start, and why: a command handler whose `command` or `args` use
-   * `${user_config.KEY}` for an option the manifest never declares. Claude Code reports that as an error only for an MCP
-   * server (`claude plugin validate`); its documentation is silent on a hook, so this is Harness Forge's decision. Only
-   * these handlers stop; the others in the file run. Absent when every handler can start.
+   * `${user_config.KEY}` for an option the manifest never declares (Claude Code reports that as an error only for an MCP
+   * server, `claude plugin validate`; its documentation is silent on a hook, so this is Harness Forge's decision), or a
+   * shell-form one whose command references `${user_config.*}` (Claude Code fails it). Only these handlers stop; the
+   * others in the file run. Absent when every handler can start.
    */
   readonly blockedHandlers?: readonly BlockedHandler[]
 }
@@ -273,6 +289,35 @@ export interface UiComponent extends ComponentBase {
 export interface OtherComponent extends ComponentBase {
   readonly kind: 'other'
   readonly originalKind: string
+}
+
+/**
+ * Text a harness adds to every session's system prompt (Gemini CLI's `GEMINI.md`, Kimi Code's `systemPrompt`, a
+ * Cursor rule with `alwaysApply: true`, …), which the context row adds to DSH's system prompt beside Claude Code's
+ * instruction files. Its text is read when a prompt is assembled, so an edit shows at the next step.
+ */
+export interface InstructionsComponent extends ComponentBase {
+  readonly kind: 'other'
+  readonly originalKind: 'instructions'
+  /** The text's file, absolute; absent when the text is inline only. */
+  readonly file?: string
+  /** Inline text, added before the file's (Kimi Code's `systemPrompt`). */
+  readonly text?: string
+  /** What the heading says the text is: "Gemini CLI extension context". */
+  readonly label: string
+  /** `@path` imports of the file are followed, as Gemini CLI's memory import processor does. */
+  readonly imports?: true
+  /** The file starts with YAML frontmatter that is not part of the text (Cursor rules, Copilot `*.instructions.md`). */
+  readonly frontmatter?: true
+  /** The largest text, in UTF-8 bytes, the harness adds from one field or file (Kimi Code: 32 KB); a larger one is left out. */
+  readonly maxBytes?: number
+  /** The characters the text adds, as scanned. */
+  readonly chars: number
+}
+
+/** Whether a component is text a harness adds to every session's system prompt. */
+export function isInstructions(component: ForeignComponent): component is InstructionsComponent {
+  return component.kind === 'other' && component.originalKind === 'instructions'
 }
 
 /** Permission rules as Claude Code settings write them. */
@@ -314,6 +359,7 @@ export type ForeignComponent =
   | CodeComponent
   | UiComponent
   | OtherComponent
+  | InstructionsComponent
   | SettingsComponent
 
 /** Counts used by listing and planning. */
@@ -411,6 +457,21 @@ export interface Observation {
   readonly detail?: string
 }
 
+/**
+ * The copy that serves a part another copy of is not mounted: a skill DSH loads itself (`by: 'dsh'`, at `path`), or a
+ * part of another migrated plugin or of the person's own settings of another harness (`by: 'forge'`).
+ */
+export interface SameAs {
+  readonly by: 'dsh' | 'forge'
+  /** What people read: the plugin's name, or the folder DSH loads it from. */
+  readonly name: string
+  readonly pluginId?: string
+  readonly componentId?: string
+  /** The harness the other copy came from (`by: 'forge'`). */
+  readonly source?: string
+  readonly path?: string
+}
+
 /** What the host actually did for one component. */
 export interface ComponentOutcome {
   readonly componentId: string
@@ -419,7 +480,9 @@ export interface ComponentOutcome {
   readonly evidence: EvidenceLevel
   readonly message?: string
   /** Why a skipped part was left out, as a code a screen words in the person's language; `message` says it in English. */
-  readonly skippedBy?: 'disabled-in-claude-code' | 'needs-configuration'
+  readonly skippedBy?: 'disabled-in-claude-code' | 'needs-configuration' | 'same-as' | 'app-only'
+  /** With `skippedBy: 'same-as'`: the copy of the same part that serves it instead (see `identity.ts`). */
+  readonly sameAs?: SameAs
   /** The latest runtime observation per signal, newest last. */
   readonly observations?: readonly Observation[]
 }

@@ -1,11 +1,12 @@
 /**
- * dsh-chat-import, recommended for session import: its pitch with an Install button (asking first), or, once it
- * runs, where its import is.
+ * dsh-chat-import, recommended for session import: one quiet line with an Install button (asking first) that the
+ * person can dismiss for good, or, once it runs, where its import is.
  * @module @kirkchinese/harness-forge/client
  */
 import { useCallback, useEffect, useState } from 'react'
 import { call } from './typert.js'
-import { fill, messageOf, Notice, type TFn } from './shared.js'
+import { fill, messageOf, type TFn } from './shared.js'
+import { Button, Empty, Icon, IconButton, Modal, useToast } from './ui.js'
 
 export interface SessionImportStatus {
   readonly provider: 'harness-forge' | 'dsh-chat-import'
@@ -31,24 +32,42 @@ export function useSessionImport(): { status: SessionImportStatus | undefined; r
 
 /** Where session import is while dsh-chat-import runs. */
 export function ChatImportProvided({ t }: { t: TFn }): JSX.Element {
-  return <div className="hf-card">{t('chatImportProvided')}</div>
+  return <Empty icon="chat" title={t('chatImportProvidedTitle')}>{t('chatImportProvided')}</Empty>
 }
 
-/** The pitch for dsh-chat-import with its Install action, which asks before it installs. */
-export function ChatImportOffer({ t, status, reload }: { t: TFn; status: SessionImportStatus; reload: () => Promise<SessionImportStatus | undefined> }): JSX.Element {
+/** Where the line's dismissal is kept: in this browser, for every session. */
+const DISMISSED = 'harness-forge.chat-import-dismissed'
+
+function dismissed(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(DISMISSED) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** The suggestion of dsh-chat-import: one line, its Install action asking first, and a way to hide it. */
+export function ChatImportOffer({ t, status, reload }: { t: TFn; status: SessionImportStatus; reload: () => Promise<SessionImportStatus | undefined> }): JSX.Element | null {
+  const say = useToast()
+  const [hidden, setHidden] = useState(dismissed)
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const [notice, setNotice] = useState<string | undefined>(undefined)
+  if (hidden) return null
 
+  const hide = (): void => {
+    setHidden(true)
+    try {
+      globalThis.localStorage?.setItem(DISMISSED, '1')
+    } catch {
+      // Not kept: the line shows again next time.
+    }
+  }
   const install = async (): Promise<void> => {
     setBusy(true)
-    setError(undefined)
-    setNotice(undefined)
     try {
       const result = await call<{ application: string; running: boolean }>('installChatImport')
       if (result.application === 'restart-required') {
-        setNotice(t('chatImportRestart'))
+        say(t('chatImportRestart'))
         return
       }
       // The bundle loads right after the manager applies it; its service shows up a moment later.
@@ -56,9 +75,9 @@ export function ChatImportOffer({ t, status, reload }: { t: TFn; status: Session
         if ((await reload())?.provider === 'dsh-chat-import') return
         await new Promise(resolve => setTimeout(resolve, 500))
       }
-      setNotice(t('chatImportInstalledLater'))
+      say(t('chatImportInstalledLater'))
     } catch (cause: unknown) {
-      setError(messageOf(cause))
+      say(messageOf(cause), 'bad')
     } finally {
       setBusy(false)
       setConfirming(false)
@@ -66,21 +85,24 @@ export function ChatImportOffer({ t, status, reload }: { t: TFn; status: Session
   }
 
   return (
-    <div className="hf-card" aria-label="dsh-chat-import">
-      <div>{t('chatImportPitch')}</div>
-      {status.canInstall ? (
-        <div className="hf-form" style={{ marginTop: 10 }}>
-          {confirming ? (
-            <>
-              <span style={{ fontSize: 13 }}>{t('chatImportConfirm')}</span>
-              <button className="hf-btn hf-btn-primary" disabled={busy} onClick={() => { void install() }}>{busy ? t('chatImportInstalling') : t('chatImportInstall')}</button>
-              {busy ? null : <button className="hf-btn" onClick={() => { setConfirming(false) }}>{t('cancel')}</button>}
-            </>
-          ) : <button className="hf-btn" onClick={() => { setConfirming(true) }}>{t('chatImportInstall')}</button>}
-        </div>
-      ) : <div className="hf-muted" style={{ marginTop: 8 }}>{fill(t('chatImportCommand'), { command: status.command })}</div>}
-      {error !== undefined ? <Notice kind="error">{error}</Notice> : null}
-      {notice !== undefined ? <Notice>{notice}</Notice> : null}
+    <div className="hf-quiet" aria-label="dsh-chat-import" role="note">
+      <Icon name="spark" />
+      <span className="hf-quiet-text">
+        {t('chatImportPitch')}
+        {status.canInstall ? null : <span className="hf-faint"> {fill(t('chatImportCommand'), { command: status.command })}</span>}
+      </span>
+      {status.canInstall ? <Button variant="ghost" onClick={() => { setConfirming(true) }}>{t('chatImportInstall')}</Button> : null}
+      <IconButton icon="close" label={t('chatImportDismiss')} onClick={hide} />
+      {confirming ? (
+        <Modal title={t('chatImportConfirm')} closeLabel={t('close')} busy={busy} onClose={() => { setConfirming(false) }} footer={
+          <>
+            <Button disabled={busy} onClick={() => { setConfirming(false) }}>{t('cancel')}</Button>
+            <Button variant="primary" working={busy} onClick={() => { void install() }}>{t(busy ? 'chatImportInstalling' : 'chatImportInstall')}</Button>
+          </>
+        }>
+          {t('chatImportConfirmText')}
+        </Modal>
+      ) : null}
     </div>
   )
 }

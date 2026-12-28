@@ -159,10 +159,18 @@ export function noPartsMessage(source: string): string {
   return `No plugin parts found at ${source}. Expected a plugin manifest, a skills folder or a SKILL.md.`
 }
 
-/** A plugin that has no parts, refused; `at` is the source the person gave (a URL, a folder), for the message in their language. */
+/** Why a plugin whose manifest was read is refused with nothing in it: its author shipped it empty, the source is right. */
+export function emptyPluginMessage(plugin: string): string {
+  return `${plugin} is empty: it has a manifest, but no skills, commands, agents, MCP servers, hooks or other parts. There is nothing to install.`
+}
+
+/**
+ * A plugin that has no parts, refused; `at` is the source the person gave (a URL, a folder), for the message in their
+ * language. `plugin` is its name when a manifest was read, so the message says the plugin is empty, not the source wrong.
+ */
 export class NoPartsError extends HarnessError {
-  constructor(readonly at: string) {
-    super('no-parts', noPartsMessage(at), { suggestion: 'Check that the source is a plugin, a skills folder or a folder with a SKILL.md.' })
+  constructor(readonly at: string, readonly plugin?: string) {
+    super('no-parts', plugin === undefined ? noPartsMessage(at) : emptyPluginMessage(plugin), plugin === undefined ? { suggestion: 'Check that the source is a plugin, a skills folder or a folder with a SKILL.md.' } : {})
   }
 }
 

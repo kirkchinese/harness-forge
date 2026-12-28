@@ -4,15 +4,17 @@
  * are referenced by id, never embedded wholesale.
  * @module @kirkchinese/harness-forge
  */
-import { constants, copyFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pluginId } from '@kirkchinese/harness-forge-core'
 import type {
   CompatibilityVector,
   ComponentOutcome,
+  PluginIdentity,
   SourceFingerprint,
 } from '@kirkchinese/harness-forge-core'
+import { replaceFile } from '../shared/write-file.js'
 
 /** One installed component identity. */
 export interface InstalledComponentRecord {
@@ -104,6 +106,11 @@ export interface InstalledPluginRecord {
   readonly receipts?: readonly string[]
   /** Components the person switched off: never mounted until switched on again. */
   readonly disabled?: readonly string[]
+  /**
+   * MCP servers that only work inside their app (`appBinding`), which the person switched on anyway: started although
+   * Harness Forge would leave them out. Switching one off drops it from here again.
+   */
+  readonly startAnyway?: readonly string[]
   /** The harness install it follows; absent for a plugin no harness installed (a folder, the person's own assets). */
   readonly harnessInstall?: HarnessInstallRecord
   /** Set while its harness no longer runs it: nothing of it is mounted. */
@@ -113,6 +120,8 @@ export interface InstalledPluginRecord {
   readonly rederived?: RederivedRecord
   /** When the person kept it as their own copy: it follows no harness any more, and is never matched to one again. */
   readonly keptAt?: string
+  /** What tells it from another plugin as of its last apply (see core `identity.ts`): what finds its copies in other harnesses. */
+  readonly identity?: PluginIdentity
 }
 
 /** The complete ledger document. */
@@ -271,12 +280,9 @@ function fileTime(path: string): string {
   }
 }
 
-/** Persist the ledger atomically. */
+/** Persist the ledger, whole or not at all: two DSH processes on one profile write the same one, and the last wins. */
 export function writeState(state: CompatState, path = defaultStatePath()): void {
-  mkdirSync(dirname(path), { recursive: true })
-  const temporary = `${path}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, 'utf8')
-  renameSync(temporary, path)
+  replaceFile(path, `${JSON.stringify(state, null, 2)}\n`)
 }
 
 /** Directory holding receipts beside the ledger. */
@@ -328,6 +334,7 @@ function readRecord(raw: unknown, installedAt: string): { record: InstalledPlugi
   if ('harnessUpdate' in copy && !(isPlainRecord(copy['harnessUpdate']) && typeof copy['harnessUpdate']['at'] === 'string')) drop('harnessUpdate')
   if ('rederived' in copy && !(isPlainRecord(copy['rederived']) && typeof copy['rederived']['at'] === 'string' && Array.isArray(copy['rederived']['dropped']) && copy['rederived']['dropped'].every(item => typeof item === 'string'))) drop('rederived')
   for (const key of ['fingerprint', 'compat']) if (key in copy && !isPlainRecord(copy[key])) drop(key)
+  if ('identity' in copy && !(isPlainRecord(copy['identity']) && typeof copy['identity']['name'] === 'string' && Array.isArray(copy['identity']['parts']) && typeof copy['identity']['content'] === 'string' && typeof copy['identity']['works'] === 'number')) drop('identity')
   for (const key of ['mounts', 'outcomes']) {
     if (!(key in copy)) continue
     if (!Array.isArray(copy[key])) drop(key)
@@ -336,7 +343,7 @@ function readRecord(raw: unknown, installedAt: string): { record: InstalledPlugi
       repaired = true
     }
   }
-  for (const key of ['skillRoots', 'receipts', 'disabled']) {
+  for (const key of ['skillRoots', 'receipts', 'disabled', 'startAnyway']) {
     if (!(key in copy)) continue
     if (!Array.isArray(copy[key])) drop(key)
     else if (!(copy[key] as unknown[]).every(item => typeof item === 'string')) {

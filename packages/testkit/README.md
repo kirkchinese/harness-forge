@@ -13,12 +13,13 @@ pnpm e2e            # all checks
 pnpm e2e hook       # only checks whose name contains "hook"
 ```
 
-It uses the `dsh` on `PATH` (CI runs DSH `0.3.0-rc.1`, `0.3.0-alpha.1`, `0.2.2-rc.5` and the floor `0.2.2-rc.3`), needs network for `pnpm`
+It uses the `dsh` on `PATH` (CI runs DSH `0.4.0-rc.1`, `0.3.0-rc.5`, `0.2.2-rc.5` and the floor `0.2.2-rc.3`), needs network for `pnpm`
 to install the plugin's dependencies, takes about a minute, prints a pass/fail table and exits non-zero on a failure.
 `pnpm --filter @kirkchinese/harness-forge-testkit test` runs the unit tests of the pure helpers.
 
 Environment: `E2E_KEEP=1` keeps the sandbox directory (its path is printed); `E2E_LOGS=<dir>` copies every session's
-model requests, events and stderr there.
+model requests, events and stderr there; `E2E_FORGE=@kirkchinese/harness-forge@0.6.5` runs the checks against a published release
+instead of this build (checks of features that release lacks fail, as they do on any DSH). `pnpm ui --forge <spec>` boots the UI lab the same way.
 
 ## What happens
 

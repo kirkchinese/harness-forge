@@ -11,8 +11,8 @@
  * @module @kirkchinese/harness-forge/opencode
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { npmInstall, runProcess } from '../forge/npm.js'
 
@@ -167,16 +167,31 @@ function resolvableFrom(root: string, name: string): boolean {
 }
 
 /**
+ * Whether a package's `workspaces` name a folder it does not hold: a published package may still name those of its
+ * repository (`@tarquinen/opencode-dcp`: `tests/logger`), and Bun stops on one with "Workspace not found".
+ */
+function namesMissingWorkspace(manifest: Record<string, unknown>, root: string): boolean {
+  const declared = manifest['workspaces']
+  const folders = Array.isArray(declared) ? declared : (declared as { packages?: unknown } | undefined)?.packages
+  return Array.isArray(folders) && folders.some(folder => typeof folder === 'string' && !/[*?[{!]/u.test(folder) && !existsSync(join(root, folder)))
+}
+
+const INSTALL = ['install', '--production', '--ignore-scripts'] as const
+const INSTALL_MS = 600_000
+
+/**
  * Install a plugin's dependencies the way OpenCode installs a plugin package:
  * production dependencies, no lifecycle scripts of the plugin's own repository.
- * A plugin whose dependencies are present already is left as it is.
+ * A plugin whose dependencies are present already is left as it is; its
+ * `package.json` always is, since the folder may be the person's own.
  */
 export async function ensureDependencies(bun: string, root: string): Promise<void> {
   const manifest = join(root, 'package.json')
   if (!existsSync(manifest)) return
+  let parsed: Record<string, unknown>
   let declared: Record<string, unknown> = {}
   try {
-    const parsed = JSON.parse(readFileSync(manifest, 'utf8')) as Record<string, unknown>
+    parsed = JSON.parse(readFileSync(manifest, 'utf8')) as Record<string, unknown>
     declared = { ...(parsed['dependencies'] as Record<string, unknown> ?? {}), ...(parsed['peerDependencies'] as Record<string, unknown> ?? {}) }
   } catch {
     return
@@ -186,5 +201,17 @@ export async function ensureDependencies(bun: string, root: string): Promise<voi
   // into OpenCode's own folders.
   const missing = Object.keys(declared).filter(name => !resolvableFrom(root, name))
   if (missing.length === 0) return
-  await runProcess(bun, ['install', '--production', '--ignore-scripts'], root, 600_000)
+  if (!namesMissingWorkspace(parsed, root)) {
+    await runProcess(bun, [...INSTALL], root, INSTALL_MS)
+    return
+  }
+  // Installed beside it from a manifest without them, then copied in: what the package brought itself stays.
+  const stage = mkdtempSync(join(tmpdir(), 'harness-forge-bun-'))
+  try {
+    writeFileSync(join(stage, 'package.json'), JSON.stringify({ ...parsed, workspaces: undefined }, null, 2))
+    await runProcess(bun, [...INSTALL], stage, INSTALL_MS)
+    if (existsSync(join(stage, 'node_modules'))) cpSync(join(stage, 'node_modules'), join(root, 'node_modules'), { recursive: true, force: false, verbatimSymlinks: true })
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
+  }
 }

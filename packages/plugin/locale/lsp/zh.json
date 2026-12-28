@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Harness Forge 代码智能",
+    "description": "启动迁移来的 Claude Code 插件声明的语言服务器，为模型提供 LSP 工具，并在每次编辑后报告新出现的问题。需要 Harness Forge 主行。"
+  }
+}

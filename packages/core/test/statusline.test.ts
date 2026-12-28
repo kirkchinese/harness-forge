@@ -58,6 +58,39 @@ describe('status lines', () => {
     expect(claudeStatusLineProvider(`node "${join(root, 'hud.mjs')}"`, [], home)).toBeUndefined()
   })
 
+  it('attributes what a plugin\'s setup writes: a launcher kept outside the cache, or a script that starts the newest version in it (claude-hud)', () => {
+    const home = tempDir('hf-hud-setup-')
+    const plugins = join(home, '.claude', 'plugins')
+    const install = (market: string, name: string): string => {
+      const root = join(plugins, 'cache', market, name, '1.0')
+      mkdirSync(join(root, '.claude-plugin'), { recursive: true })
+      writeFileSync(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name }))
+      return root
+    }
+    const roots = { hud: install('market', 'hud'), other: install('market', 'other') }
+    writeFileSync(join(plugins, 'installed_plugins.json'), JSON.stringify({ plugins: { 'hud@market': [{ installPath: roots.hud }], 'other@market': [{ installPath: roots.other }] } }))
+    for (const dir of ['hud', 'data/hud-market', 'data/other-market', 'marketplaces']) mkdirSync(join(plugins, dir), { recursive: true })
+    for (const file of ['hud/statusline.mjs', 'data/hud-market/line.mjs', 'data/other-market/line.mjs', 'marketplaces/line.mjs']) writeFileSync(join(plugins, file), '')
+    const [hud, other] = [roots.hud, roots.other].map(root => scanPlugin(root, { source: 'claude-code' }).plugin)
+    const owner = (command: string): string | undefined => claudeStatusLineProvider(command, [other!, hud!], home)?.plugin.name
+    // `hud install` (0.14 and later), also as Git Bash on Windows runs it.
+    expect(owner(`'/usr/bin/node' '${join(plugins, 'hud', 'statusline.mjs')}'`)).toBe('hud')
+    expect(owner('exec "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/hud/statusline.mjs"')).toBe('hud')
+    // The data folder Claude Code gives it.
+    expect(owner(`node "${join(plugins, 'data/hud-market/line.mjs')}"`)).toBe('hud')
+    expect(owner(`node "${join(plugins, 'data/other-market/line.mjs')}"`)).toBe('other')
+    expect(owner(`node "${join(plugins, 'marketplaces/line.mjs')}"`)).toBeUndefined()
+    // The scripts of the setups before 0.14.
+    const script = (market: string, name: string): string => `bash -c 'plugin_dir=$(ls -d "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/${market}/${name}/*/ 2>/dev/null | tail -1); exec "/usr/bin/node" "\${plugin_dir}dist/index.js"'`
+    expect(owner(script('market', 'hud'))).toBe('hud')
+    expect(owner(script('*', 'hud'))).toBe('hud')
+    expect(owner(script('elsewhere', 'hud'))).toBeUndefined()
+    expect(owner(script('*', 'gone'))).toBeUndefined()
+    // Two plugins named, or nothing started: whose line it is cannot be told.
+    expect(owner(`${script('*', 'hud')}; ${script('*', 'other')}`)).toBeUndefined()
+    expect(owner(`echo "${plugins}/cache/market/hud/1.0/hud.mjs"`)).toBeUndefined()
+  })
+
   it('notes a statusLine in plugin.json, which Claude Code does not read, instead of a status-line part (co2-tracker, super-claude-for-sap)', () => {
     const root = tempDir('hf-manifest-statusline-')
     mkdirSync(join(root, '.claude-plugin'), { recursive: true })

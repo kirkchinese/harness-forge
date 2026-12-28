@@ -1,6 +1,7 @@
 /**
  * Foreign Markdown commands as DSH commands. Invoking one renders its body the
  * way Claude Code does (arguments, path variables, shell injection, `@` files),
+ * or Codex's custom prompts and Gemini CLI's TOML commands do (`render.ts`),
  * fires `UserPromptExpansion` hooks, and submits the result as the user's next
  * message. Commands stay out of the model's tool list, as in Claude Code.
  * @module @kirkchinese/harness-forge
@@ -12,7 +13,8 @@ import type { FrontmatterHooks, HooksApi } from '../forge/contract.js'
 import { untrustedShell, type TrustCheck } from '../forge/trust.js'
 import type { ForeignShell } from '../hooks/shell.js'
 import { directivesOf, type InvocationSpec, type Invocations } from '../shared/invocation.js'
-import { renderBody, renderCodexPrompt, withAttachments } from '../shared/render.js'
+import { renderBody, renderCodexPrompt, renderGeminiPrompt, withAttachments } from '../shared/render.js'
+import { toolDialect, toolNameNote, type ToolLookup } from '../capabilities/tool-names.js'
 
 /** Host services a command needs while it runs. */
 export interface CommandHost {
@@ -24,6 +26,8 @@ export interface CommandHost {
   observe(componentId: string, ok: boolean, detail: string): void
   /** A project's command runs shell lines only while its workspace is trusted, checked each time it renders. */
   readonly trust?: TrustCheck
+  /** Which tools DSH has, for the note on the command's tool names (`knownTools`); DSH's own list when absent. */
+  tools?(): ToolLookup
   /** OpenCode's `command.execute.before`: the prompt's parts as plugins leave them. */
   beforeSubmit?(agent: CommandInvocation['agent'], command: { name: string; args: string }, prompt: string): Promise<string[] | { stopped: string }>
 }
@@ -39,6 +43,8 @@ export interface CommandOrigin {
   readonly hooks?: FrontmatterHooks
   /** Whose command this is, for what `@file` may attach (default: an installed plugin's). */
   readonly scope?: 'user' | 'project' | 'plugin'
+  /** The harness it is written for (its plugin's `source`), whose tool names the note maps. */
+  readonly harness?: string
   /** A project's command: the project directory, whose workspace must be trusted for its shell lines to run. */
   readonly projectRoot?: string
 }
@@ -62,7 +68,7 @@ export function commandDefinition(component: CommandComponent, name: string, ori
       try {
         const cwd = await host.directory(invocation.agent, invocation.signal)
         const trust = origin.projectRoot !== undefined ? host.trust?.(origin.projectRoot) : undefined
-        const rendered = component.syntax === 'codex' ? renderCodexPrompt(component.body, invocation.rawInput) : await renderBody(component.body, {
+        const context = {
           rawArguments: invocation.rawInput,
           argumentNames: toolList(component.frontmatter['arguments']) ?? [],
           cwd,
@@ -74,7 +80,11 @@ export function commandDefinition(component: CommandComponent, name: string, ori
           ...(trust !== undefined && !trust.trusted ? { refuseShell: untrustedShell(trust.workspace) } : {}),
           ...(typeof component.frontmatter['shell'] === 'string' ? { shellKind: component.frontmatter['shell'] } : {}),
           signal: invocation.signal,
-        })
+        }
+        const rendered = component.syntax === 'codex' ? renderCodexPrompt(component.body, invocation.rawInput)
+          // Gemini CLI appends "the full command you typed" to a prompt without `{{args}}`.
+          : component.syntax === 'gemini' ? await renderGeminiPrompt(component.body, context, `/${name} ${invocation.rawInput.trim()}`)
+            : await renderBody(component.body, context)
         const prompt = withAttachments(rendered)
         if (prompt.length === 0) return { kind: 'error', text: `/${name} has an empty body` }
         const expansion: { blocked?: string; context: string[] } = await (host.hooks()?.expandCommand(invocation.agent as never, {
@@ -97,9 +107,12 @@ export function commandDefinition(component: CommandComponent, name: string, ori
           places: { pluginRoot: origin.pluginRoot, dataDir: origin.dataDir },
         }
         const directives = directivesOf(component.frontmatter)
+        // DSH's names for the tools of its harness the command names, after everything it says (`capabilities/tool-names.ts`).
+        const note = toolNameNote(prompt, toolDialect(origin.harness ?? (component.syntax === 'codex' ? 'codex' : undefined)), 'command', host.tools?.())
+        const notes = note !== undefined ? [note] : []
         if (directives.fork !== undefined && host.invocations !== undefined) {
           // `context: fork`: the prompt is the task of a forked agent, not a message of this conversation.
-          const result = await host.invocations.fork(invocation.agent as never, spec, directives, [prompt, ...expansion.context].join('\n\n'), invocation.signal)
+          const result = await host.invocations.fork(invocation.agent as never, spec, directives, [prompt, ...expansion.context, ...notes].join('\n\n'), invocation.signal)
           host.observe(component.id, true, 'ran in a forked agent')
           if (directives.fork.background) return { kind: 'success', text: result }
           invocation.agent.followup(createUserMessage({
@@ -120,7 +133,7 @@ export function commandDefinition(component: CommandComponent, name: string, ori
         }
         host.invocations?.queue(invocation.agent.session.header.id, spec)
         invocation.agent.followup(createUserMessage({
-          content: [...parts, ...expansion.context].map(text => ({ type: 'text' as const, text })),
+          content: [...parts, ...expansion.context, ...notes].map(text => ({ type: 'text' as const, text })),
           source: { kind: 'user' },
         }))
         submitted = true

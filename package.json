@@ -1,7 +1,7 @@
 {
   "name": "harness-forge-workspace",
   "private": true,
-  "description": "Harness Forge: run Claude Code, Codex and OpenCode plugins in DeepSeek Harness",
+  "description": "Harness Forge: run the plugins of Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Copilot CLI and Kimi Code in DeepSeek Harness",
   "type": "module",
   "packageManager": "pnpm@11.21.0",
   "engines": {
@@ -12,6 +12,10 @@
     "typecheck": "pnpm --filter @kirkchinese/harness-forge-core typecheck && pnpm --filter @kirkchinese/harness-forge typecheck && pnpm --filter @kirkchinese/harness-forge typecheck:client && pnpm --filter @kirkchinese/harness-forge-testkit typecheck",
     "test": "pnpm -r --no-bail --workspace-concurrency=1 test",
     "e2e": "pnpm --filter @kirkchinese/harness-forge-testkit e2e",
+    "ui": "pnpm --filter @kirkchinese/harness-forge-testkit ui",
+    "computer-use": "pnpm --filter @kirkchinese/harness-forge-testkit computer-use",
+    "lsp:live": "pnpm --filter @kirkchinese/harness-forge-testkit lsp:live",
+    "live": "pnpm --filter @kirkchinese/harness-forge-testkit live",
     "check:pack": "node scripts/check-pack.mjs"
   },
   "license": "MIT",

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Harness Forge 状态行",
+    "description": "为你正在查看的会话运行迁移来的 Claude Code 状态行（来自你的设置或插件的安装步骤），显示在输入框下方。需要 Harness Forge 主行。"
+  }
+}

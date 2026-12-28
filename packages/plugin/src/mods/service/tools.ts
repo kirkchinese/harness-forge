@@ -170,7 +170,9 @@ export class ModTools {
       const note = result.isError ? final['deny'] : `${tool} ran, and a plugin withheld its result: ${final['deny']}`
       return { kind: 'accept', content: [{ type: 'text', text: note }], ...(additional.length > 0 ? { additionalContexts: additional } : {}) }
     }
-    const changed = final['result'] !== beneath['result'] && final['result'] !== undefined
+    // What came back through the hooks is a copy (it crossed their runtime as JSON): a result no hook changed is equal to
+    // the one beneath them, not the same object, and an object result (a skill's, a read's) must not become its JSON.
+    const changed = final['result'] !== undefined && JSON.stringify(final['result']) !== JSON.stringify(beneath['result'])
     if (changed) {
       const text = typeof final['result'] === 'string' ? final['result'] : JSON.stringify(final['result'])
       return { kind: 'accept', content: [{ type: 'text', text }], ...(additional.length > 0 ? { additionalContexts: additional } : {}) }

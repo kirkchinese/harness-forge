@@ -26,6 +26,8 @@ const METHODS: ReadonlyArray<readonly [string, 'unary' | 'stream', boolean]> = [
   ['setPartEnabled', 'unary', true],
   ['removePlugin', 'unary', true],
   ['keepPlugin', 'unary', true],
+  ['chooseOrigin', 'unary', true],
+  ['mergePlugins', 'unary', true],
   ['pluginData', 'unary', true],
   ['retryPart', 'unary', true],
   ['pluginConfig', 'unary', true],
@@ -45,6 +47,9 @@ const METHODS: ReadonlyArray<readonly [string, 'unary' | 'stream', boolean]> = [
   ['openImported', 'unary', true],
   ['sessionImport', 'unary', false],
   ['installChatImport', 'unary', false],
+  ['installCapability', 'unary', true],
+  ['removeCapability', 'unary', true],
+  ['providerStatus', 'unary', true],
   ['modSurfaces', 'stream', true],
   ['modAct', 'unary', true],
   ['modClose', 'unary', true],
@@ -137,6 +142,14 @@ export function isWorkbenchOff(error: unknown): boolean {
 
 function recordOf(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+/**
+ * Whether the Host offers a method: it is in this build's list, or (a page tested against a stand-in namespace) the
+ * mounted namespace has it as its own. A button for a method a newer Host adds shows only once it is there.
+ */
+export function served(method: string): boolean {
+  return METHODS.some(([name]) => name === method) || (mounted !== undefined && Object.hasOwn(mounted, method) && typeof mounted[method] === 'function')
 }
 
 /** Call one workbench method; a failure throws a CallError carrying the Host's reason. */

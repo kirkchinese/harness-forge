@@ -104,6 +104,20 @@ const META = { timestamp: '2026-01-02T00:00:00.000Z', type: 'session_meta', payl
 const PROMPT = { timestamp: '2026-01-02T00:00:01.000Z', type: 'event_msg', payload: { type: 'user_message', message: 'Run it' } }
 
 describe('imported sessions are registered with the running DSH', () => {
+  it('places the session in its workspace on DSH 0.4, where a workspace owns an environment of directories and has no path', async () => {
+    const cwd = tempDir()
+    const attached: string[] = []
+    const workspaceRegistry = {
+      environments: { mainDirectory: (id: string) => (id === 'env-1' ? cwd : '/elsewhere') },
+      async create() { return { defaultEnvironmentId: 'env-1', sessionIds: [], async attachSession(id: string) { attached.push(id) } } },
+    }
+    const host = fakeHost({ services: { workspaceRegistry } })
+    const result = await persist(host.ctx, session(cwd))
+    expect(result.workspace).toBe(cwd)
+    expect(host.created[0]?.['cwd']).toBe(cwd)
+    expect(attached).toEqual([result.id])
+  })
+
   it('groups the session under the workspace of its directory and makes it live through the session controller', async () => {
     const cwd = tempDir()
     const host = fakeHost()

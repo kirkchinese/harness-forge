@@ -99,8 +99,8 @@ describe('the Remove dialog of a plugin from Get plugins', () => {
     const { readFileSync } = await import('node:fs')
     for (const language of ['en', 'zh']) {
       const words = JSON.parse(readFileSync(join(process.cwd(), 'src', 'client', 'locale', `${language}.json`), 'utf8')) as Record<string, string>
-      expect(words['removeConfirmFetched']).toMatch(language === 'en' ? /deleted/u : /删除/u)
-      expect(words['removeConfirmFetched']).not.toMatch(language === 'en' ? /stay/u : /保留/u)
+      expect(words['removeTextFetched']).toMatch(language === 'en' ? /deleted/u : /删除/u)
+      expect(words['removeTextFetched']).not.toMatch(language === 'en' ? /stay/u : /保留/u)
     }
   })
 })

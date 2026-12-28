@@ -77,7 +77,7 @@ const { values: options } = parseArgs({
   },
 })
 const forge = await loadForge(resolve(options.packages ?? join(ROOT, 'packages')))
-const { core, RemoteFetcher, copyTree, RemotePlugins, mcp, hookConfig, isRemoteJsonValue, environment, vocabulary } = forge
+const { core, RemoteFetcher, copyTree, plainMarketplaceFiles, RemotePlugins, mcp, hookConfig, isRemoteJsonValue, environment, vocabulary } = forge
 /** The variables each harness gives each kind of part: the build's own table, so the check cannot drift from it. */
 const variableTable = environment?.PLUGIN_ENVIRONMENT ?? checks.DOCUMENTED_VARIABLES
 /** The variables that stand for the plugin's data directory. */
@@ -186,53 +186,52 @@ function linksOf(from, skipped) {
   })
 }
 
-function marketplaceFiles(dir) {
-  return [join(dir, '.claude-plugin', 'marketplace.json'), join(dir, '.agents', 'plugins', 'marketplace.json')].filter(path => existsSync(path))
-}
-
 /** The plugins of one fetched repository: its marketplace entries, or the repository itself when it is a plugin. */
-function enumerate(source, dir) {
+function enumerate(source, { dir, links }) {
+  // Opened as Get plugins opens it: refused for the same reasons, its marketplace files read without the linked ones.
+  RemoteFetcher.inside(dir, undefined, links)
+  const files = plainMarketplaceFiles(dir, links)
   const local = new Map()
   const skipped = { npm: 0, archive: 0, command: 0, unknown: 0, refused: 0 }
-  for (const file of marketplaceFiles(dir)) {
-    const index = core.readMarketplace(file)
-    const harness = file.includes(`${join('.agents', 'plugins')}`) ? 'codex' : 'claude-code'
-    for (const entry of index.entries) {
-      const kind = entry.source.kind
-      if (kind === 'path') {
-        if (!existsSync(entry.source.path)) {
-          skipped.missing = (skipped.missing ?? 0) + 1
-          externals.push({ source: source.label, entry: entry.name, refused: `its folder ${relative(dir, entry.source.path)} is not in the marketplace` })
-          continue
-        }
-        const real = realpathSync(entry.source.path)
-        // Entries that make a manifest of their own (a Claude entry with no plugin.json, or one adding components) are
-        // plugins of their own, each staged apart; any other entry naming the same folder is the same plugin.
-        const own = harness === 'claude-code' && (!existsSync(join(real, '.claude-plugin', 'plugin.json')) || ENTRY_COMPONENTS.some(key => entry.fields[key] !== undefined))
-        const key = own ? `${real}#${file}#${entry.name}` : real
-        const target = local.get(key) ?? { name: `${source.label}!${entry.name}`, from: entry.source.path, entries: [], allowed: false, skillsReplaceDefault: false }
-        target.entries.push({ entry, harness, index })
-        target.allowed ||= allowed(source.input, entry.name)
-        // Claude Code: an entry at the marketplace root that lists skills loads only those, not skills/.
-        target.skillsReplaceDefault ||= harness === 'claude-code' && real === realpathSync(index.root) && entry.fields['skills'] !== undefined
-        local.set(key, target)
-      } else if (kind === 'git') {
-        const spec = core.specOfSource(entry.source)
-        const problem = spec === undefined ? 'not a source Forge fetches' : core.marketplaceProblem(spec)
-        if (problem !== undefined) {
-          skipped.refused++
-          externals.push({ source: source.label, entry: entry.name, refused: problem })
-          continue
-        }
-        externals.push({ source: source.label, entry: entry.name, url: spec.url, subpath: spec.subpath, pending: { spec, entry, harness, allowed: allowed(source.input, entry.name) } })
-      } else {
-        skipped[kind] = (skipped[kind] ?? 0) + 1
+  const index = files.length > 0 ? core.readMarketplace(dir, files) : undefined
+  for (const entry of index?.entries ?? []) {
+    // Each entry is read as the harness of the file that lists it; a name in several files is the first file's.
+    const harness = entry.harness
+    const file = index.files.find(item => item.harness === harness)?.manifestPath ?? index.manifestPath
+    const kind = entry.source.kind
+    if (kind === 'path') {
+      if (!existsSync(entry.source.path)) {
+        skipped.missing = (skipped.missing ?? 0) + 1
+        externals.push({ source: source.label, entry: entry.name, refused: `its folder ${relative(dir, entry.source.path)} is not in the marketplace` })
+        continue
       }
+      const real = realpathSync(entry.source.path)
+      // Entries that make a manifest of their own (a Claude entry with no plugin.json, or one adding components) are
+      // plugins of their own, each staged apart; any other entry naming the same folder is the same plugin.
+      const own = harness === 'claude-code' && (!existsSync(join(real, '.claude-plugin', 'plugin.json')) || ENTRY_COMPONENTS.some(key => entry.fields[key] !== undefined))
+      const key = own ? `${real}#${file}#${entry.name}` : real
+      const target = local.get(key) ?? { name: `${source.label}!${entry.name}`, from: entry.source.path, entries: [], allowed: false, skillsReplaceDefault: false }
+      target.entries.push({ entry, harness, index })
+      target.allowed ||= allowed(source.input, entry.name)
+      // Claude Code: an entry at the marketplace root that lists skills loads only those, not skills/.
+      target.skillsReplaceDefault ||= harness === 'claude-code' && real === realpathSync(index.root) && entry.fields['skills'] !== undefined
+      local.set(key, target)
+    } else if (kind === 'git') {
+      const spec = core.specOfSource(entry.source)
+      const problem = spec === undefined ? 'not a source Forge fetches' : core.marketplaceProblem(spec)
+      if (problem !== undefined) {
+        skipped.refused++
+        externals.push({ source: source.label, entry: entry.name, refused: problem })
+        continue
+      }
+      externals.push({ source: source.label, entry: entry.name, url: spec.url, subpath: spec.subpath, pending: { spec, entry, harness, allowed: allowed(source.input, entry.name) } })
+    } else {
+      skipped[kind] = (skipped[kind] ?? 0) + 1
     }
   }
   // A repository that is a plugin and names itself in no entry (or has no marketplace) is read at its root.
   const real = realpathSync(dir)
-  const markets = marketplaceFiles(dir).length > 0
+  const markets = files.length > 0
   if (![...local.keys()].some(key => key === real || key.startsWith(`${real}#`)) && (!markets || core.isPluginRoot(dir, true))) {
     local.set(real, { name: source.label, from: dir, entries: [], allowed: allowed(source.input, undefined), skillsReplaceDefault: false })
   }
@@ -254,6 +253,10 @@ function dialectsOf(root, harnesses) {
   if (portable?.kind === 'agent-plugins') out.add('agent-plugins')
   if (existsSync(join(root, 'opencode.json')) || existsSync(join(root, 'opencode.jsonc'))) out.add('opencode')
   if (core.dialectOf('gemini-cli') !== undefined && existsSync(join(root, 'gemini-extension.json'))) out.add('gemini-cli')
+  // A build with the dialect reads its manifest; one without it says nothing of it.
+  if (core.dialectOf('cursor') !== undefined && existsSync(join(root, '.cursor-plugin', 'plugin.json'))) out.add('cursor')
+  if (core.dialectOf('copilot-cli') !== undefined && existsSync(join(root, '.github', 'plugin', 'plugin.json'))) out.add('copilot-cli')
+  if (core.dialectOf('kimi-code') !== undefined && (existsSync(join(root, 'kimi.plugin.json')) || existsSync(join(root, '.kimi-plugin', 'plugin.json')))) out.add('kimi-code')
   return [...out]
 }
 
@@ -449,7 +452,7 @@ function rootFacts(root, dialect, manifest, context) {
 
 /** Whether a root read as nothing is a marketplace (Claude Code's or Codex's marketplace.json at its root). */
 function isMarketplace(root) {
-  return marketplaceFiles(root).length > 0
+  return core.marketplaceFilesIn(root).length > 0
 }
 
 /** Scan one root as every dialect it speaks and run the static checks; returns the scans for the sandbox. */
@@ -737,7 +740,7 @@ for (const source of sourceList()) {
     const checkout = await retried(() => fetcher.checkout(core.parseRemoteInput(source.input), fetcher.context('user'), pinOf(source.input)))
     record.sha = checkout.sha
     pins[source.input] = checkout.sha
-    const { targets, skipped } = enumerate(source, checkout.dir)
+    const { targets, skipped } = enumerate(source, checkout)
     record.skipped = skipped
     record.plugins = 0
     for (const target of targets) {

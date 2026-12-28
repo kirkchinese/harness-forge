@@ -46,9 +46,17 @@ describe('the porting brief', () => {
   })
 
   it('says why Harness Forge cannot run it, from the assessment', () => {
-    const own = gapsOf(component, gaps)
+    // A status line has no gap: Harness Forge's status line row runs it. A plugin's `bin/` still has one.
+    expect(gapsOf(component, gaps)).toEqual([])
+    mkdirSync(join(root, 'bin'), { recursive: true })
+    const withBin = scanPlugin(root, { source: 'claude-code' }).plugin
+    const bin = withBin.components.find(item => item.kind === 'other' && item.originalKind === 'bin')!
+    const binGaps = assess(withBin).gaps
+    const own = gapsOf(bin, binGaps)
     expect(own.length).toBeGreaterThan(0)
-    for (const gap of own) expect(brief).toContain(gap.summary)
+    const binBrief = portBrief({ plugin: withBin, component: bin, gaps: binGaps, files: [] })
+    for (const gap of own) expect(binBrief).toContain(gap.summary)
+    rmSync(join(root, 'bin'), { recursive: true })
   })
 
   it('points at the nearest DSH extension points', () => {

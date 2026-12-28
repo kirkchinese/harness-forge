@@ -1,0 +1,13 @@
+{
+  "name": "e2e-copilot",
+  "version": "1.0.0",
+  "mcpServers": {
+    "copilot-echo": {
+      "type": "local",
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/mcp/server.mjs"],
+      "env": { "E2E_MCP_LOG": "${PLUGIN_ROOT}/copilot-echo.jsonl" },
+      "tools": ["echo"]
+    }
+  }
+}

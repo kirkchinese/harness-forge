@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asyncMarkerRest, contextsOf, decodeAsyncRun, decodeRun } from '../src/hooks/output.js'
+import { asyncMarkerRest, contextsOf, decodeAsyncRun, decodeRun, markerTimeout } from '../src/hooks/output.js'
 
 const json = (value: unknown): string => JSON.stringify(value)
 const deny = json({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } })
@@ -63,6 +63,18 @@ describe('contexts and async output', () => {
       stderr: '',
     })
     expect(decoded.json).toEqual({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'passed' } })
+  })
+})
+
+describe('markerTimeout: the time a run moved by the marker gets', () => {
+  it('is asyncTimeout in ms, held to the larger of 600 s and the handler\'s own; else the handler\'s own', () => {
+    expect(markerTimeout('{"async": true, "asyncTimeout": 180000}', 30_000, 600_000)).toEqual({ timeoutMs: 180_000 })
+    expect(markerTimeout('{"async": true, "asyncTimeout": 9000000}', 30_000, 600_000)).toEqual({ timeoutMs: 600_000 })
+    expect(markerTimeout('{"async": true, "asyncTimeout": 9000000}', 1_200_000, 600_000)).toEqual({ timeoutMs: 1_200_000 })
+    expect(markerTimeout('{"async": true}', 30_000, 600_000)).toEqual({ timeoutMs: 30_000 })
+    expect(markerTimeout('{"async": true, "asyncTimeout": 0}', 30_000, 600_000)).toEqual({ timeoutMs: 30_000 })
+    expect(markerTimeout('{"async": true, "note": 1}', 30_000, 600_000)).toBeUndefined()
+    expect(markerTimeout('{"async": true, "asyncTimeout": "5"}', 30_000, 600_000)).toBeUndefined()
   })
 })
 

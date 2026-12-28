@@ -34,6 +34,21 @@ export interface ProcessSpec {
   /** Undefined runs without a timeout. */
   readonly timeoutMs?: number
   readonly signal?: AbortSignal
+  /** How the run may move to the background while it runs (see {@link Handover}). */
+  readonly handover?: Handover
+}
+
+/**
+ * A run that may move to the background on its first stdout line: as soon as the first non-empty line is complete
+ * (ended by a newline), `accept` reads it once. When it accepts, `timeoutMs` and `signal` of the spec stop applying,
+ * the accepted timeout runs from then and `signal` here cancels the run, and `moved` is called. The run's promise
+ * still resolves when the process ends, with all of its output.
+ */
+export interface Handover {
+  /** Whether this line moves the run, and its timeout from then on (undefined: none). */
+  readonly accept: (line: string) => { readonly timeoutMs?: number } | undefined
+  readonly signal: AbortSignal
+  readonly moved: () => void
 }
 
 /** What one run produced. */
@@ -48,10 +63,14 @@ export interface ProcessOutcome {
   readonly stderr: string
   /** The process exited while something it started still held its output open. */
   readonly suspectCapture: boolean
+  /** The timeout that ended it, when it timed out: the spec's, or the one its {@link Handover} accepted. */
+  readonly timeoutMs?: number
   readonly durationMs: number
 }
 
 const OUTPUT_LIMIT = 8 * 1024 * 1024
+/** How much of stdout a {@link Handover} looks through for the end of the first non-empty line. */
+const FIRST_LINE_LIMIT = 4096
 /** How long output is still read after the process exits. */
 const DRAIN_MS = 250
 
@@ -258,6 +277,10 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     let stdoutOpen = true
     let stderrOpen = true
     let drainTimer: NodeJS.Timeout | undefined
+    let timeoutMs = spec.timeoutMs
+    let signal = spec.signal
+    /** Undefined once the first non-empty stdout line has been read (or with no handover). */
+    let handover = spec.handover
     let child: ReturnType<typeof spawn>
     const leftover = spec.onLeftover ?? warnLeftover
     const input = stdinFile(spec.stdin, spec.stdinDir, spec.stdinRoot, leftover)
@@ -283,7 +306,7 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       settled = true
       clearTimeout(timer)
       clearTimeout(drainTimer)
-      spec.signal?.removeEventListener('abort', onAbort)
+      signal?.removeEventListener('abort', onAbort)
       if (suspectCapture || timedOut || cancelled) {
         child.stdout?.destroy()
         child.stderr?.destroy()
@@ -297,27 +320,53 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
         stdout,
         stderr,
         suspectCapture,
+        ...(timedOut && timeoutMs !== undefined ? { timeoutMs } : {}),
         durationMs: Math.round(performance.now() - started),
       })
     }
-    const timer = spec.timeoutMs === undefined
-      ? undefined
-      : setTimeout(() => {
-        timedOut = true
-        killProcessTree(child)
-        finish(false)
-      }, spec.timeoutMs)
+    const onTimeout = (): void => {
+      timedOut = true
+      killProcessTree(child)
+      finish(false)
+    }
+    let timer = timeoutMs === undefined ? undefined : setTimeout(onTimeout, timeoutMs)
     const onAbort = (): void => {
       cancelled = true
       killProcessTree(child)
       finish(false)
     }
-    spec.signal?.addEventListener('abort', onAbort, { once: true })
-    if (spec.signal?.aborted === true) onAbort()
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted === true) onAbort()
+    /** Read the first non-empty stdout line once it is complete, and move the run when the handover accepts it. */
+    const watchFirstLine = (): void => {
+      if (handover === undefined || settled) return
+      const text = stdout.trimStart()
+      const end = text.indexOf('\n')
+      if (end < 0) {
+        // A first line this long is no short marker line: stop looking rather than rescan the output at every chunk.
+        if (text.length > FIRST_LINE_LIMIT) handover = undefined
+        return
+      }
+      const watching = handover
+      handover = undefined
+      const accepted = watching.accept(text.slice(0, end).trim())
+      if (accepted === undefined) return
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      signal = watching.signal
+      timeoutMs = accepted.timeoutMs
+      timer = timeoutMs === undefined || exitCode !== undefined ? undefined : setTimeout(onTimeout, timeoutMs)
+      signal.addEventListener('abort', onAbort, { once: true })
+      watching.moved()
+      if (signal.aborted) onAbort()
+    }
     const closed = (): void => {
       if (exitCode !== undefined && !stdoutOpen && !stderrOpen) finish(false)
     }
-    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => { if (stdout.length < OUTPUT_LIMIT) stdout += chunk })
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      if (stdout.length < OUTPUT_LIMIT) stdout += chunk
+      watchFirstLine()
+    })
     child.stderr?.setEncoding('utf8').on('data', (chunk: string) => { if (stderr.length < OUTPUT_LIMIT) stderr += chunk })
     child.stdout?.on('close', () => { stdoutOpen = false; closed() })
     child.stderr?.on('close', () => { stderrOpen = false; closed() })
@@ -339,4 +388,3 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     child.stdin?.end(spec.stdin)
   })
 }
-

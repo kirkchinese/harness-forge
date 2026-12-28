@@ -14,7 +14,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } fr
 import { Readable, type Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGunzip, createInflateRaw } from 'node:zlib'
-import { HarnessError, isInside, reachesNewShare, SYMLINK_HOPS } from '@kirkchinese/harness-forge-core'
+import { HarnessError, isInside, MARKETPLACE_FILES, marketplaceFilesIn, reachesNewShare, SYMLINK_HOPS } from '@kirkchinese/harness-forge-core'
 
 /** Bounds on what one unpack or copy may write. */
 export interface TreeLimits {
@@ -669,27 +669,43 @@ export function treeDigest(path: string): string {
   return hash.digest('hex')
 }
 
-/** The files that say what a plugin or marketplace is: read before the plugin is copied, so never through a link. */
-const MANIFESTS = [
-  '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', '.codex-plugin/plugin.json', '.agents/plugins/marketplace.json',
+/** The files that say what a plugin is: read before the plugin is copied, so never through a link. */
+const MANIFESTS: readonly string[] = [
+  '.claude-plugin/plugin.json', '.codex-plugin/plugin.json',
   'plugin.json', 'package.json', 'opencode.json', 'opencode.jsonc', 'hooks/hooks.json', '.mcp.json',
-] as const
+]
 
-/** Refuse a checkout directory whose manifests (or the folders holding them) are links: on disk, or in `links`. */
-export function refuseLinkedManifests(dir: string, links?: LinkTable): void {
-  for (const manifest of MANIFESTS) {
-    let path = dir
-    for (const part of manifest.split('/')) {
-      path = join(path, part)
-      let link: boolean
-      try {
-        link = links?.has(resolve(path)) === true || lstatSync(path).isSymbolicLink()
-      } catch {
-        break
-      }
-      if (link) throw new HarnessError('path-escape', `${relative(dir, path).replace(/\\/gu, '/')} is a link; Harness Forge does not follow links in what it fetches`)
+/** The link a file of a checkout directory is, or is reached through (a folder holding it): on disk, or in `links`. */
+function linkTo(dir: string, file: string, links: LinkTable | undefined): string | undefined {
+  let path = dir
+  for (const part of file.split('/')) {
+    path = join(path, part)
+    try {
+      if (links?.has(resolve(path)) === true || lstatSync(path).isSymbolicLink()) return path
+    } catch {
+      return undefined
     }
   }
+  return undefined
+}
+
+/**
+ * The marketplace files of a checkout directory that are read: never one that is a link. A repository may keep one for
+ * several harnesses and link the others to it (github/copilot-plugins: `.claude-plugin/marketplace.json` leads to
+ * `../.github/plugin/marketplace.json`), so the file itself is read where it lies.
+ */
+export function plainMarketplaceFiles(dir: string, links?: LinkTable): ReturnType<typeof marketplaceFilesIn> {
+  return marketplaceFilesIn(dir).filter(({ file }) => linkTo(dir, file.path, links) === undefined)
+}
+
+/**
+ * Refuse a checkout directory whose manifests (or the folders holding them) are links: on disk, or in `links`; for a
+ * marketplace's files, only when no other is left to read ({@link plainMarketplaceFiles}).
+ */
+export function refuseLinkedManifests(dir: string, links?: LinkTable): void {
+  const linked = MANIFESTS.map(manifest => linkTo(dir, manifest, links)).find(link => link !== undefined)
+    ?? (plainMarketplaceFiles(dir, links).length > 0 ? undefined : MARKETPLACE_FILES.map(file => linkTo(dir, file.path, links)).find(link => link !== undefined))
+  if (linked !== undefined) throw new HarnessError('path-escape', `${relative(dir, linked).replace(/\\/gu, '/')} is a link; Harness Forge does not follow links in what it fetches`)
 }
 
 /** Bytes and entries under a directory (`.git` included), stopping once past the limits. */

@@ -33,12 +33,16 @@ describe('harnessCompat Remote namespace', () => {
     // A method missing from both lists mounts nowhere, and the page's call fails (the session repair once did).
     const dir = join(import.meta.dirname, '..', 'src', 'client')
     const called = new Set<string>()
+    // A method a newer Host brings is called only behind `served(…)`: its button shows once the Host has it.
+    const awaited = new Set<string>()
     for (const file of readdirSync(dir).filter(name => /\.tsx?$/u.test(name))) {
-      for (const match of readFileSync(join(dir, file), 'utf8').matchAll(/\bcall(?:<[^>]*>)?\(\s*'([A-Za-z]+)'/gu)) called.add(match[1]!)
+      const text = readFileSync(join(dir, file), 'utf8')
+      for (const match of text.matchAll(/\bcall(?:<[^>]*>)?\(\s*'([A-Za-z]+)'/gu)) called.add(match[1]!)
+      for (const match of text.matchAll(/\b(?:served|can)\(\s*'([A-Za-z]+)'\s*\)/gu)) awaited.add(match[1]!)
     }
     expect(called.size).toBeGreaterThan(10)
     const served = new Set(REMOTE_METHODS.map(([method]) => method))
-    expect([...called].filter(method => !served.has(method))).toEqual([])
+    expect([...called].filter(method => !served.has(method) && !awaited.has(method))).toEqual([])
   })
 
   it('answers contextStatus from the context row, and as inactive while that row is off', async () => {
@@ -125,7 +129,7 @@ describe('harnessCompat Remote namespace', () => {
       install: dirty, uninstall: () => true, setPartEnabled: () => true, keep: dirty, pluginData: dirty, retryPart: async () => dirty(), pluginConfig: async () => dirty(), configure: async () => dirty(),
       follow: async () => undefined, applying: () => ({ done: 0, total: 2, gone: undefined }),
       remote: service,
-      projects: { workspaces: () => [dirty()], setTrust: () => ({ stillLive: [dirty()] }), trust: { list: () => [dirty()], state: () => ({ workspace: '/nowhere', trusted: false, sources: [], gone: undefined }), dismiss: () => undefined } },
+      projects: { workspaces: () => [dirty()], waitingIn: () => [dirty()], setTrust: () => ({ stillLive: [dirty()] }), trust: { list: () => [dirty()], state: () => ({ workspace: '/nowhere', trusted: false, sources: [], gone: undefined }), dismiss: () => undefined } },
       ctx: {},
       statePath: join(import.meta.dirname, 'no-such-state'),
     }, { context: service, mcp: service, sessions: { sessions: () => [dirty()], importSession: dirty, open: dirty }, mods: service })
@@ -133,10 +137,11 @@ describe('harnessCompat Remote namespace', () => {
     const request: Record<string, unknown> = {
       path: '/p', token: 't', input: 'i', id: 'claude-code:p', name: 'm', pluginId: 'claude-code:p', componentId: 'c', enabled: true,
       cwd: '/nowhere', trusted: true, dismissed: true, server: 's', source: 'claude-code', session: 's', pane: 'p', generation: 1, values: {},
+      root: '/p', keep: 'claude-code:p', remove: ['codex:p'],
     }
     const answered: string[] = []
     for (const [method, mode, takesRequest] of REMOTE_METHODS) {
-      if (mode === 'stream' || ['adapterRead', 'portBrief', 'portGap', 'verifyPort', 'installChatImport'].includes(method)) continue
+      if (mode === 'stream' || ['adapterRead', 'portBrief', 'portGap', 'verifyPort', 'installChatImport', 'installCapability', 'removeCapability', 'providerStatus'].includes(method)) continue
       const call = (remote as unknown as Record<string, (request?: unknown) => Promise<unknown>>)[method]!
       const answer = await call.call(remote, takesRequest ? request : undefined)
       expect(isRemoteJsonValue(answer) || answer === undefined, `${method} answers ${JSON.stringify(answer)}`).toBe(true)

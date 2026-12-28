@@ -19,6 +19,7 @@ import { hookSource, parseHookTable } from '../hooks/config.js'
 import { appendNotice } from '../hooks/notice.js'
 import { isOwnAssets, projectRootOf, templateScope } from '../mcp/mount.js'
 import { ForeignSkillProvider } from './provider.js'
+import { knownTools } from '../capabilities/tool-names.js'
 import { contentOptions, userConfigOptions } from '../shared/user-config.js'
 import { messageOf } from '../shared/util.js'
 import { mounted, Parts, rowEffect } from '../forge/row.js'
@@ -92,7 +93,7 @@ export function startSkills(ctx: Context, forge: HarnessForge, config: Config): 
   const provider = new ForeignSkillProvider(forge.shell, (bodyPath) => {
     const componentId = bodies.get(bodyPath)
     if (componentId !== undefined) forge.observe(componentId, 'skill-load', true, 'loaded by the model')
-  }, sessionId => worked.get(sessionId) ?? new Set(), dir => forge.projects.trust.state(dir))
+  }, sessionId => worked.get(sessionId) ?? new Set(), dir => forge.projects.trust.state(dir), () => knownTools(ctx))
   const invocations = forge.invocations
   const directory = (agent: unknown, signal: AbortSignal): Promise<string> => forge.directory(agent, signal)
 
@@ -200,7 +201,7 @@ export function startSkills(ctx: Context, forge: HarnessForge, config: Config): 
     mount: async ({ component, plugin, dataDir, userConfig }) => {
       if (component.kind !== 'skill') throw new HarnessError('component-failed', `action expects a skill: ${component.id}`)
       const projectRoot = projectRootOf(plugin)
-      const releaseSkill = provider.addSkill(component.bodyPath, { pluginRoot: plugin.root, pluginName: plugin.name, ...(plugin.displayName !== undefined ? { pluginVariant: plugin.name.slice(plugin.displayName.length + 1) } : {}), dataDir, scope: templateScope(plugin), options: contentOptions(userConfigOptions(plugin.manifest), userConfig ?? forge.userConfigValues(plugin)), ...(projectRoot !== undefined ? { projectRoot } : {}) })
+      const releaseSkill = provider.addSkill(component.bodyPath, { pluginRoot: plugin.root, pluginName: plugin.name, harness: plugin.source, ...(plugin.displayName !== undefined ? { pluginVariant: plugin.name.slice(plugin.displayName.length + 1) } : {}), dataDir, scope: templateScope(plugin), options: contentOptions(userConfigOptions(plugin.manifest), userConfig ?? forge.userConfigValues(plugin)), ...(projectRoot !== undefined ? { projectRoot } : {}) })
       bodies.set(component.bodyPath, component.id)
       const hooks = component.frontmatter.raw['hooks']
       const name = component.frontmatter.name

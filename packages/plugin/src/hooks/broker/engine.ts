@@ -12,14 +12,14 @@ import { conditionMatches } from '../condition.js'
 import type { CommandHandler, HookHandler } from '../config.js'
 import { matcherSelects } from '../matcher.js'
 import { appendNotice, terminalNotification, type HookNotice } from '../notice.js'
-import { asyncMarkerRest, contextsOf, decodeAsyncRun, decodeRun, specific, type Decoded } from '../output.js'
+import { answerCountsAsFailure, asyncMarkerRest, contextsOf, decodeAsyncRun, decodeRun, firstLine, markerTimeout, specific, type Decoded } from '../output.js'
 import { HandlerRunner, type HandlerOutcome, type HandlerPlaces } from '../runner.js'
 import { TranscriptMirror } from '../transcript.js'
 import { foreignResponse, foreignTool, type ForeignTool, type HookDialect } from '../vocabulary.js'
 import { dshService, lastTurnOf, planModeActive, presetOfSession } from '../../dsh/host.js'
 import { appendRecord, recordHookInvoked, recordHookResult } from '../../dsh/session-records.js'
 import { isRecord } from './helpers.js'
-import { loggerOf } from '../../shared/util.js'
+import { loggerOf, messageOf } from '../../shared/util.js'
 import type { AgentLike, HookBrokerHost, HookSource, Occurrence, Ran, SessionLike, SessionState, WorkingDirectoryLike } from './types.js'
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -54,6 +54,8 @@ export class HookEngine {
   private readonly onceDone = new Set<string>()
   /** Parts and servers whose wait for the person's settings was logged (see {@link waitsForSettings}). */
   private readonly waitingLogged = new Set<string>()
+  /** Handlers (per session) and messages whose background failure was already reported (see {@link track}). */
+  private readonly trackFaults = new Set<string>()
   readonly notifyTimers = new Map<string, NodeJS.Timeout>()
   readonly idleTimers = new Map<string, NodeJS.Timeout>()
 
@@ -124,7 +126,7 @@ export class HookEngine {
             continue
           }
           if (!handlerSupported(occurrence.event, handler.type, source.dialect)) continue
-          if (handler.type === 'mcp_tool' && this.waitsForSettings(source, handler.server, agent)) continue
+          if (handler.type === 'mcp_tool' && (this.waitsForSettings(source, handler.server, agent) || this.waitsForApp(source, handler.server, agent)) && !this.failureBlocks(handler, occurrence.event, source.dialect)) continue
           if (handler.condition !== undefined) {
             if (!TOOL_EVENTS.has(occurrence.event) || tool === undefined) continue
             if (!conditionMatches(handler.condition, tool, cwd)) continue
@@ -161,7 +163,7 @@ export class HookEngine {
     slot: { readonly id: string; readonly matcher?: string } = { id: 'g0h0' },
   ): Promise<Ran | undefined> {
     const agent = occurrence.agent
-    const background = handler.type === 'command' && (handler.async === true || handler.asyncRewake === true) && !(source.dialect === 'codex' && occurrence.event === 'SessionEnd')
+    const background = configuredAsync(handler, occurrence.event, source.dialect)
     const payload = this.payload(source, occurrence, tool, cwd)
     const places: HandlerPlaces = {
       pluginRoot: source.pluginRoot,
@@ -184,6 +186,15 @@ export class HookEngine {
         // A closed session still runs the hook.
       }
     }
+    // A Claude Code command hook may move itself to the background by printing the `{"async": true}` line first
+    // (see `asyncMarkerRest`): from then it runs under the broker's lifetime, not the event's, for `markerTimeout`.
+    // A handler whose failure blocks is never moved: its configuration says a failure must block, and the line is
+    // only its output, so it is read after it exits as before.
+    let moved = false
+    let onMoved = (): void => {}
+    const handedOver = new Promise<void>((done) => { onMoved = done })
+    // Claude Code runs an Interrupt hook to its timeout whatever it says (`async` is "Ignored on Interrupt", hooks.md).
+    const movable = !background && handler.type === 'command' && source.dialect === 'claude-code' && occurrence.event !== 'Interrupt' && !this.blocksOnFailure(handler, occurrence.event, source.dialect)
     const request = {
       event: occurrence.event,
       dialect: source.dialect,
@@ -191,6 +202,9 @@ export class HookEngine {
       places,
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       signal: background ? this.lifetime.signal : occurrence.signal,
+      ...(movable
+        ? { handover: { accept: (line: string) => markerTimeout(line, timeoutMs, DEFAULT_TIMEOUT_MS), signal: this.lifetime.signal, moved: () => { moved = true; onMoved() } } }
+        : {}),
       ...(agent !== undefined ? { agent } : {}),
     }
     const execute = (): Promise<HandlerOutcome> => {
@@ -239,18 +253,36 @@ export class HookEngine {
         // The session no longer accepts records.
       }
     }
+    // A background tail that throws (a session that no longer takes context, say) is a fault of this handler: told
+    // once per handler and session, through the same observation as a failed run, so a hook on every event cannot flood.
+    const owner = { componentId: source.componentId, event: occurrence.event, key: `${source.componentId}\0${occurrence.event}\0${slot.id}\0${agent?.session.header.id ?? ''}`, label }
     if (background) {
       this.track(execute().then((outcome) => {
         const decoded = decodeAsyncRun(occurrence.event, source.dialect, outcome)
         record(outcome, decoded)
         if (agent !== undefined) this.deliverAsync(agent, source, handler as CommandHandler, occurrence.event, decoded, outcome)
-      }))
+      }), owner)
       return undefined
     }
-    const outcome = await execute()
-    // A Claude Code hook that prints the `{"async": true}` line first runs as a background hook (see `asyncMarkerRest`).
-    // Only a clean exit counts: exit 2, any failure, and `onFailure: "block"` keep blocking, so text a hook echoes
-    // in front of its own verdict cannot lift a block it would otherwise make.
+    const running = execute()
+    const first = await Promise.race([running, handedOver.then(() => undefined)])
+    if (moved) {
+      this.track(running.then((outcome) => {
+        const decoded = decodeAsyncRun(occurrence.event, source.dialect, { ...outcome, stdout: asyncMarkerRest(outcome.stdout)?.response ?? '' })
+        // Exit 2 after the event went on blocks nothing: said, so the hook's verdict is not lost without a word.
+        const { block, ...rest } = decoded
+        const late: Decoded = block !== undefined && decoded.error === undefined
+          ? { ...rest, error: `exited 2 after its {"async": true} line, when the event had gone on: a hook in the background cannot block (${firstLine(outcome.stderr) || 'no stderr'})` }
+          : decoded
+        record(outcome, late)
+        if (agent !== undefined) this.deliverAsync(agent, source, handler as CommandHandler, occurrence.event, late, outcome)
+      }), owner)
+      // A run that went through is a result with nothing to apply, so `once` hooks count it as done.
+      return { source, handler, decoded: { failed: false }, label, ...(tool !== undefined ? { toolName: tool.name } : {}) }
+    }
+    const outcome = first ?? await running
+    // A run that printed the marker but was not moved (its failure blocks, or the line never ended in a newline) is
+    // read after it exits: only a clean exit counts as async there, so exit 2 and failures keep blocking.
     const marker = handler.type === 'command' && source.dialect === 'claude-code' && outcome.failure === undefined && outcome.exitCode === 0 && handler.onFailure !== 'block'
       ? asyncMarkerRest(outcome.stdout)
       : undefined
@@ -261,11 +293,14 @@ export class HookEngine {
       // A run that went through is a result with nothing to apply, so `once` hooks count it as done.
       return { source, handler, decoded: { failed: false }, label, ...(tool !== undefined ? { toolName: tool.name } : {}) }
     }
-    const decoded = decodeRun(occurrence.event, source.dialect, outcome)
+    const read = decodeRun(occurrence.event, source.dialect, outcome)
+    const decoded: Decoded = handler.type === 'mcp_tool' && this.failureBlocks(handler, occurrence.event, source.dialect) && answerCountsAsFailure(read)
+      ? { failed: true, error: `MCP tool ${label} answered without a hook output field: ${firstLine(outcome.stdout) || '(nothing)'}` }
+      : read
     record(outcome, decoded)
     if (decoded.cancelled === true) return undefined
     let failureBlock: string | undefined
-    if (decoded.failed && !NO_FAILURE_BLOCK.has(occurrence.event) && this.blocksOnFailure(handler, occurrence.event)) {
+    if (decoded.failed && this.failureBlocks(handler, occurrence.event, source.dialect)) {
       const verb = outcome.failure?.kind === 'timeout' ? 'timed out' : 'failed'
       const why = handler.type === 'command' && handler.onFailure === undefined
         ? "blocking because Git Bash wasn't found, so only exit code 0 or 2 counts as this hook's verdict."
@@ -296,7 +331,9 @@ export class HookEngine {
    * skip is never silent; once the settings are migrated the server is connected and the hook runs, with nothing
    * else to change. Codex itself lets a hook on a missing server pass without blocking
    * (https://developers.openai.com/codex/hooks: "Errors, missing servers, and unavailable tools don't block the
-   * operation"), so skipping changes no outcome of the turn.
+   * operation"), so skipping changes no outcome of the turn. A Claude Code hook whose failure blocks is not skipped:
+   * there "an `mcp_tool` hook's server isn't connected" is a failure (hooks.md, "Block the action when a hook fails"),
+   * so it runs, fails as not connected, and blocks, as it would there with the server not configured.
    */
   private waitsForSettings(source: HookSource, server: string, agent: AgentLike | undefined): boolean {
     const file = source.settingsServers?.get(server)
@@ -309,9 +346,35 @@ export class HookEngine {
     return true
   }
 
-  /** Whether a failed run of this handler blocks the action. */
-  private blocksOnFailure(handler: Exclude<HookHandler, { type: 'invalid' }>, event: string): boolean {
-    if (handler.type !== 'command' && handler.type !== 'http') return false
+  /**
+   * Whether an `mcp_tool` handler calls a server that only works inside its app and is not connected: the ledger left
+   * it out (`appOnly`), so the call is skipped, logged once, never a failure. A server the person started anyway is
+   * connected and called.
+   */
+  private waitsForApp(source: HookSource, server: string, agent: AgentLike | undefined): boolean {
+    const why = source.appServers?.get(server)
+    if (why === undefined || this.host.mcpHookServer?.(source.pluginId, server, agent?.session.header.id) !== undefined) return false
+    const key = `${source.componentId}\0app\0${server}`
+    if (!this.waitingLogged.has(key)) {
+      this.waitingLogged.add(key)
+      loggerOf(this.ctx)?.info?.(`harness-forge: hooks of ${source.pluginId} call the MCP server ${server}, which only works inside its app (${why}) and is not started; these calls are skipped`)
+    }
+    return true
+  }
+
+  /** Whether a failed run of this handler blocks the action on this event (the field has no effect on Stop and its kin). */
+  private failureBlocks(handler: Exclude<HookHandler, { type: 'invalid' }>, event: string, dialect: HookDialect): boolean {
+    return !NO_FAILURE_BLOCK.has(event) && this.blocksOnFailure(handler, event, dialect)
+  }
+
+  /**
+   * Whether a failed run of this handler blocks the action. `onFailure` is Claude Code's field of command, HTTP and
+   * MCP tool hooks; Codex has none for MCP tool hooks, whose "errors, missing servers, and unavailable tools don't
+   * block the operation" (https://developers.openai.com/codex/hooks).
+   */
+  private blocksOnFailure(handler: Exclude<HookHandler, { type: 'invalid' }>, event: string, dialect: HookDialect): boolean {
+    if (handler.type === 'mcp_tool' && dialect !== 'claude-code') return false
+    if (handler.type !== 'command' && handler.type !== 'http' && handler.type !== 'mcp_tool') return false
     if (handler.onFailure === 'block') return true
     if (handler.onFailure === 'continue' || handler.type !== 'command') return false
     // Windows without Git Bash: a shell-form PreToolUse/PermissionRequest hook only passes on 0 or 2.
@@ -381,12 +444,14 @@ export class HookEngine {
       }
     }
     for (const [key, value] of Object.entries(occurrence.fields ?? {})) if (value !== undefined) out[key] = value
+    // DSH raises Interrupt only for the person's own abort (`SessionEvents`): Claude Code's `source` and `reason` for it.
+    if (occurrence.event === 'Interrupt' && source.dialect === 'claude-code') Object.assign(out, { source: 'user', reason: 'stop' })
     if (occurrence.event === 'PermissionRequest') delete out['tool_use_id']
     return out
   }
 
   private timeoutFor(occurrence: Occurrence, handler: Exclude<HookHandler, { type: 'invalid' }>, dialect: HookDialect): number | undefined {
-    if (handler.type === 'command' && handler.async === true && handler.asyncRewake !== true) return undefined
+    if (handler.type === 'command' && handler.async === true && handler.asyncRewake !== true && configuredAsync(handler, occurrence.event, dialect)) return undefined
     const codexShort = dialect === 'codex' && (occurrence.event === 'SessionEnd' || occurrence.event === 'Interrupt')
     if (handler.timeoutSec !== undefined) {
       const ms = handler.timeoutSec * 1000
@@ -656,10 +721,32 @@ export class HookEngine {
     }
   }
 
-  track(promise: Promise<unknown>): void {
-    const tracked = promise.catch(() => undefined).finally(() => { this.detached.delete(tracked) })
+  /**
+   * Keep a background promise until it settles. A rejection is reported, never thrown: with an owner, as a failed
+   * observation of that handler's part, once per `owner.key`; without one, as a warning, once per message.
+   */
+  track(promise: Promise<unknown>, owner?: { readonly componentId: string; readonly event: string; readonly key: string; readonly label: string }): void {
+    const tracked = promise.catch((error: unknown) => {
+      const key = owner?.key ?? `\0${messageOf(error)}`
+      if (this.trackFaults.has(key)) return
+      this.trackFaults.add(key)
+      if (owner === undefined) {
+        loggerOf(this.ctx)?.warn?.(`harness-forge: a background hook task failed: ${messageOf(error)}`)
+        return
+      }
+      this.host.observe({ componentId: owner.componentId, event: owner.event, ok: false, detail: `[${owner.label}]: handling its background run failed: ${messageOf(error)}` })
+    }).finally(() => { this.detached.delete(tracked) })
     this.detached.add(tracked)
   }
+}
+
+/**
+ * Whether a handler runs in the background by its configuration (`async`, `asyncRewake`). Not on Codex's SessionEnd,
+ * and not on Claude Code's Interrupt, where both are "Ignored" (hooks.md, hook handler fields): it runs to its timeout.
+ */
+function configuredAsync(handler: Exclude<HookHandler, { type: 'invalid' }>, event: string, dialect: HookDialect): boolean {
+  if (handler.type !== 'command' || (handler.async !== true && handler.asyncRewake !== true)) return false
+  return !(dialect === 'codex' && event === 'SessionEnd') && !(dialect === 'claude-code' && event === 'Interrupt')
 }
 
 /** Events whose `systemMessage` Claude Code discards. */

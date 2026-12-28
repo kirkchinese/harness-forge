@@ -5,7 +5,7 @@
 <h1 align="center">Harness Forge</h1>
 
 <p align="center">
-  <b>在 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> 里使用你的 Claude Code、Codex 和 OpenCode 插件与设置。</b>
+  <b>在 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> 里使用你在 Claude Code、Codex 等七个编程工具里的插件与设置。</b>
 </p>
 
 <p align="center">
@@ -18,15 +18,22 @@
 
 <p align="center"><a href="README.md">English</a> · 中文</p>
 
-![DSH 里的 Harness Forge：“发现与迁移”列出这台电脑上找到的 Claude Code 和 Codex 插件，逐个标出可用](packages/plugin/docs/hero.zh.webp)
+![DSH 里的 Harness Forge：这台电脑上找到的 Claude Code 和 Codex 插件的总览，旁边是插件列表](packages/plugin/docs/hero.zh.webp)
 
 <table align="center">
-  <tr><td colspan="6" align="center"><sub>从这些工具带来插件</sub></td></tr>
+  <tr><td colspan="7" align="center"><sub>从这些工具带来插件和设置</sub></td></tr>
   <tr>
-    <td colspan="2" align="center"><a href="https://github.com/anthropics/claude-code"><img src="docs/assets/logos/claude-code.svg" width="56" height="56" alt="Claude Code"/><br/><b>Claude Code</b></a></td>
-    <td colspan="2" align="center"><a href="https://github.com/openai/codex"><img src="docs/assets/logos/codex.svg" width="56" height="56" alt="Codex"/><br/><b>Codex</b></a></td>
-    <td colspan="2" align="center"><a href="https://opencode.ai"><img src="docs/assets/logos/opencode.svg" width="56" height="56" alt="OpenCode"/><br/><b>OpenCode</b></a></td>
+    <td align="center"><a href="https://github.com/anthropics/claude-code"><img src="docs/assets/logos/claude-code.svg" width="56" height="56" alt="Claude Code"/><br/><b>Claude Code</b></a></td>
+    <td align="center"><a href="https://github.com/openai/codex"><img src="docs/assets/logos/codex.svg" width="56" height="56" alt="Codex"/><br/><b>Codex</b></a></td>
+    <td align="center"><a href="https://opencode.ai"><img src="docs/assets/logos/opencode.svg" width="56" height="56" alt="OpenCode"/><br/><b>OpenCode</b></a></td>
+    <td align="center"><a href="https://github.com/google-gemini/gemini-cli"><img src="docs/assets/logos/gemini-cli.svg" width="56" height="56" alt="Gemini CLI"/><br/><b>Gemini CLI</b></a></td>
+    <td align="center"><a href="https://cursor.com"><img src="docs/assets/logos/cursor.svg" width="56" height="56" alt="Cursor"/><br/><b>Cursor</b></a></td>
+    <td align="center"><a href="https://github.com/github/copilot-cli"><img src="docs/assets/logos/copilot-cli.svg" width="56" height="56" alt="Copilot CLI"/><br/><b>Copilot CLI</b></a></td>
+    <td align="center"><a href="https://www.kimi.com/code"><img src="docs/assets/logos/kimi-code.svg" width="56" height="56" alt="Kimi Code"/><br/><b>Kimi Code</b></a></td>
   </tr>
+</table>
+
+<table align="center">
   <tr><td colspan="6" align="center"><sub>在 DSH 中实测可用</sub></td></tr>
   <tr>
     <td align="center"><a href="https://github.com/anthropics/claude-plugins-official"><img src="docs/assets/logos/claude-code.svg" width="56" height="56" alt="Claude Code official plugins"/><br/><b>官方插件</b></a><br/><sub>8 个 Claude Code 插件</sub></td>
@@ -38,21 +45,22 @@
   </tr>
 </table>
 
-<p align="center"><sub>2026-12-01 用 Harness Forge 0.6 候选版实测，每个部分都可用。<a href="docs/user/tested-plugins.zh.md">测了什么、版本和部分可用的插件</a> · 图标与名称归各自所有者，展示不代表背书。</sub></p>
+<p align="center"><sub>2026-12-28 用 Harness Forge 0.7 候选版实测：七个工具共 90 个插件，72 个完全可用，15 个部分可用；1 个为 OpenCode V2 写的插件暂时加载不了。<a href="docs/user/tested-plugins.zh.md">测了什么、版本和没覆盖的部分</a> · 图标与名称归各自所有者，展示不代表背书。</sub></p>
 
 ## 为什么
 
 大多数插件作者只为一个工具写插件。Harness Forge 是一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）插件，它读取你已经装好的插件，让它们在 DSH 里运行：
 
-- **Claude Code**（完整支持）：插件、插件市场、你的 `~/.claude` 和项目里的 `.claude/`；
-- **直接从网络获取**：粘贴 Claude Code 或 Codex 的插件市场（`owner/repo`、git 地址或 `marketplace.json` 网址）、单个插件仓库或 OpenCode 的 npm 包，确认后即可安装，不需要装原来的工具。Anthropic 和 OpenAI 的插件市场已经列好，可以直接打开；
-- **Codex** 和 **OpenCode**：插件、你的 `~/.codex`、OpenCode 项目和代码插件；
-- **Gemini CLI** 扩展：读取 `gemini-extension.json` 里的技能和 MCP 服务。把 `~/.gemini/extensions` 或单个扩展的文件夹加进插件文件夹即可，其他部分会列出原因；
-- **任何使用通用格式的工具**：`SKILL.md` 技能、MCP JSON、`AGENTS.md`。把一个技能文件夹（可附带 `.mcp.json`）加进插件文件夹，它就作为一个插件读取；默认已列出 Gemini CLI 的 `~/.gemini/skills`。`~/.agents/skills` 由 DSH 自己加载。
+- **Claude Code**（完整支持）：插件、插件市场、你的 `~/.claude` 和项目里的 `.claude/`，还有它的状态行和插件自带的语言服务器；
+- **Codex** 和 **OpenCode**：插件、你自己的设置、OpenCode 项目和代码插件；
+- **Gemini CLI、Cursor、GitHub Copilot CLI** 和 **Kimi Code**：插件和你自己设置里的技能、命令、智能体、MCP 服务，以及它们给每个会话加的指令。它们的 hook 暂时还不运行；
+- **同一个东西只导入一次**：几个工具里都有的插件、技能或 MCP 服务只导入一份，用在这里运行得最好的那份，也可以改选；
+- **直接从网络获取**：粘贴 Claude Code、Codex、Cursor 或 Copilot CLI 的插件市场（`owner/repo`、git 地址或 `marketplace.json` 网址，也可以是 Kimi Code 的目录）、单个插件仓库或 OpenCode 的 npm 包，确认后即可安装，不需要装原来的工具。Anthropic、OpenAI、Cursor 和 GitHub 的插件市场已经列好，可以直接打开；
+- **任何使用通用格式的工具**：`SKILL.md` 技能、MCP JSON、`AGENTS.md`。把一个技能文件夹（可附带 `.mcp.json`）加进插件文件夹，它就作为一个插件读取。`~/.agents/skills` 由 DSH 自己加载。
 
-转换在运行时通过 DSH 的公开扩展点完成。原来的安装保持原样，Harness Forge 也从不修改你 DSH profile 的配置。DSH 没有对应功能的部分会列出原因，并可以用 **用 AI 补上** 写一个适配器。
+转换在运行时通过 DSH 的公开扩展点完成。原来的安装保持原样；只有在你点了相应按钮时，Harness Forge 才会往你的 DSH profile 里加东西：**能力** 页里的提供者，或 dsh-chat-import。DSH 没有对应功能的部分会列出原因，并可以用 **用 AI 补上** 写一个适配器。
 
-![获取插件：Anthropic 和 OpenAI 的插件市场可以直接打开，还有这台电脑上已有的插件市场和可安装的插件](docs/assets/get-plugins.zh.webp)
+![获取插件：一个输入框接受仓库、地址或 npm 包，Anthropic 和 OpenAI 的插件市场以卡片列出，还有这台电脑上已有的插件市场](docs/assets/get-plugins.zh.webp)
 
 ## 安装
 
@@ -70,8 +78,8 @@ dsh plugin --profile web add @kirkchinese/harness-forge
 
 ## 三步上手
 
-1. **打开 Harness Forge**（DSH 侧边栏）。**发现与迁移** 列出这台电脑上找到的 Claude Code、Codex、OpenCode 插件和你自己的设置，逐项标出可用、部分可用或无法使用，并写明原因。
-2. **迁移。** 点 **全部迁移**，或逐个插件迁移。之后可以在 **已迁移** 里关闭单个部分或撤销迁移。
+1. **打开 Harness Forge**（DSH 侧边栏）。它的列表和 **总览** 显示这台电脑上各个工具的插件，以及你在每个工具里自己的设置，逐项标出可用、部分可用或无法使用，并写明原因。
+2. **迁移。** 点 **全部迁移**，或逐个插件迁移。之后可以在插件页上关闭单个部分或撤销迁移。
    这台电脑上没有 Claude Code？在 **获取插件** 里打开 `anthropics/claude-plugins-official` 等插件市场，或粘贴 `owner/repo`、npm 包名，直接从网络安装。
 3. **使用。** 新开一个会话。技能在技能目录里，命令在 `/` 菜单里，智能体可以接受委派，hook 在对应事件上触发。
 
@@ -86,35 +94,39 @@ dsh plugin --profile web add @kirkchinese/harness-forge
 | 原工具里的 | 在 DSH 里 |
 |---|---|
 | 技能（`SKILL.md`） | 进入 DSH 技能目录，直接从原安装位置读取。展开 `${CLAUDE_SKILL_DIR}`、`${CLAUDE_PLUGIN_ROOT}` 和 `` !`command` ``；`allowed-tools`、`model`、`effort`、`context: fork` 生效 |
-| 斜杠命令 | `/<插件>-<命令>`。`$ARGUMENTS`、`$0`、命名参数、`!` 命令和 `@文件` 与 Claude Code 一致；Codex 提示词和 OpenCode 命令同样可用 |
+| 斜杠命令 | `/<插件>-<命令>`。`$ARGUMENTS`、`$0`、命名参数、`!` 命令和 `@文件` 与 Claude Code 一致；Codex 提示词、OpenCode 命令和 Gemini CLI 的 TOML 命令同样可用 |
 | 子代理 | 成为 DSH 智能体预设，带自己的提示词、工具列表、模型、技能、MCP 服务和 `maxTurns`，通过一个委派工具提供 |
 | Hook | 插件、设置以及技能/智能体/命令 frontmatter 里的 Claude Code 和 Codex hook，由一个 broker 执行；匹配器看到的是原来的工具名（`Bash`、`Edit`……） |
 | MCP 服务 | stdio、Streamable HTTP、SSE，支持 OAuth 登录；保留 Claude Code 的工具名（`mcp__plugin_<插件>_<服务>__<工具>`） |
 | 代码插件 | Claude Code mods；OpenCode 插件，每个在自己的 Bun 进程里 |
-| 你自己的设置 | `~/.claude`、`~/.codex` 和项目 `.claude/` 里的技能、命令、智能体、MCP 服务、hook、设置和权限规则 |
-| 指令文件 | DSH 自己不读的那些：`~/.claude/CLAUDE.md`、`.claude/CLAUDE.md`、`@path` 导入、Codex 的全局 `AGENTS.md` |
+| 状态行 | Claude Code 的状态行，来自你的设置或 claude-hud 这类插件，显示在输入框下方 |
+| 语言服务器 | Claude Code 插件自带的：模型得到 `LSP` 工具，每次编辑后收到新出现的错误。只在你信任的文件夹里运行；和 Claude Code 一样，服务器程序要你自己安装 |
+| 你自己的设置 | `~/.claude`、`~/.codex` 和项目 `.claude/` 里的技能、命令、智能体、MCP 服务、hook、设置和权限规则；其他工具里的 MCP 服务、技能、智能体和命令 |
+| 指令文件 | DSH 自己不读的那些：`~/.claude/CLAUDE.md`、`.claude/CLAUDE.md`、`@path` 导入、Codex 的全局 `AGENTS.md`、`GEMINI.md`、总是生效的 Cursor 规则等；同样的文字只加一次 |
 | 历史会话 | Claude Code、Codex、OpenCode 的会话，导入为可以接着聊的 DSH 会话 |
+
+![claude-hud 的状态行显示在 DSH 输入框下方，由 Harness Forge 按你 Claude Code 的 statusLine 绘制](docs/assets/statusline.zh.webp)
 
 ## 带不过来什么
 
-无法完整运行的部分都在 **缺口** 页列出，并附上原因。原因来自以下限制：
+无法完整运行的部分会在插件页写明原因；插件需要 DSH 提供的东西列在 **能力** 页。原因来自以下限制：
 
-- **界面类**（状态栏、主题、工作流、监视器、MCP 应用）在 DSH 里没有直接对应，可以 **用 AI 补上**；
+- **界面类**（主题、工作流、监视器、MCP 应用）在 DSH 里没有直接对应，可以 **用 AI 补上**；
+- **Gemini CLI、Cursor、Copilot CLI 和 Kimi Code 的 hook** 暂时还不运行；Claude Code 和 Codex 的可以；
+- **只认自家应用的部分**：Codex 的浏览器和电脑操作运行时只响应 Codex 应用，所以不启动；**能力** 页会给出可以替代它的东西；
 - **输出风格** 加到系统提示里，不能去掉 DSH 自己的编码指令；
-- **DSH 不触发的 hook 事件** 不会运行；`PreCompact`、`PostCompact`、`Notification`、`StopFailure` 的 hook 在事后运行，不能拦截；
+- **DSH 不触发的 hook 事件** 不会运行；`PreCompact` 的 hook 会运行，但不能阻止压缩；
 - `command`、`http`、`mcp_tool`、`prompt`、`agent` 以外的 **hook 处理器类型** 不执行；
-- **未映射的插件部分**：LSP 服务、`bin/` 下的可执行文件只列出，不运行。插件的 `userConfig` 选项在**配置**里填写，会填进它的 MCP 服务和 exec 形式 hook 里的 `${user_config.KEY}`，但技能、命令、智能体的正文里暂不替换；
-- **代码插件** 通过兼容层调用宿主 API，超出已支持部分的调用会失败；
-- **Codex 应用连接器** 由 OpenAI 托管，只能在那边登录使用，本地无法替代；
+- **未映射的插件部分**：`bin/` 下的可执行文件只列出，不运行。插件的 `userConfig` 选项在 **配置** 里填写，会填进它的 MCP 服务、exec 形式 hook 以及技能和智能体正文里的 `${user_config.KEY}`（敏感选项在正文里只显示 `[sensitive option KEY]`，不会显示值）；命令正文里暂不替换；
+- **代码插件** 通过兼容层调用宿主 API，超出已支持部分的调用会失败；只为 OpenCode V2（`Plugin.define`）写的插件暂时加载不了；
+- **Codex 应用连接器** 由 OpenAI 托管，只能在那边登录使用；服务本身有官方 MCP 服务器时，会显示它的地址；
 - 既没有命令也没有 URL 的 MCP 服务，以及用 `${user_config.KEY}` 引用插件未声明选项的 MCP 服务，标为无法使用，不启动。`plugin.json` 里的 `statusLine` 只提示、不迁移：Claude Code 不从那里读取它。
 
 详见 [兼容性](docs/user/compatibility.zh.md)。
 
 ## 用 AI 补上
 
-能由适配器补上的缺口旁边有 **用 AI 补上**。它为这个部分写一份任务说明：原插件的文件、为什么无法运行、最接近的 DSH 扩展点、怎么验收；然后带着说明在 DSH 自己的创造模式（智能体预设 `cordis`）里开一个会话。那里的智能体编写一个名为 `dsh-adapter-<插件>-<部分>` 的本地 DSH 插件，调用原插件自己的代码，装进你的 profile 并检查效果。是否发布由你决定，发布在你自己的 npm scope 下。见 [移植](docs/user/porting.zh.md)。
-
-![claude-hud 的状态行显示在 DSH 输入框下方，由“用 AI 补上”写出的适配器绘制](docs/assets/statusline.zh.webp)
+能由适配器补上的缺口旁边有 **用 AI 补上**。它为这个部分写一份任务说明：原插件的文件、为什么无法运行、最接近的 DSH 扩展点、怎么验收；然后带着说明在 DSH 自己的创造模式（智能体预设 `cordis`）里开一个会话。那里的智能体编写一个本地 DSH 插件，装进你的 profile 并检查效果。几个插件都需要的同一种能力只写一次，供它们共用。是否发布由你决定，发布在你自己的 npm scope 下。见 [移植](docs/user/porting.zh.md)。
 
 ## 插件行
 
@@ -130,10 +142,12 @@ Harness Forge 是一个 npm 包，包含多个插件行（row）。每一行都�
 | MCP 服务器 | 导入的 MCP 服务及其登录 |
 | Claude Code mods | Claude Code mods，每个会话一个引擎 |
 | OpenCode 插件 | 在 Bun 中运行的 OpenCode 代码插件 |
-| 指令文件 | DSH 自己不读的指令文件；装有 Recollect 时让位 |
+| 指令文件 | DSH 自己不读的指令文件，以及其他工具给每个会话加的文字；装有 Recollect 时把 Claude Code 和 Codex 的文件交给它 |
 | 会话导入 | 导入 Claude Code、Codex、OpenCode 会话 |
 | 移植 | **用 AI 补上** |
 | 工作台 | 侧边栏里的 **Harness Forge** 页面 |
+| 状态行 | 在输入框下方显示 Claude Code 状态行 |
+| 代码智能 | 插件的语言服务器、`LSP` 工具和编辑后的诊断 |
 
 关闭一行会撤下它挂载的内容，它负责的部分在工作台里显示为未启用。见 [架构](docs/architecture/overview.zh.md)。
 
@@ -142,8 +156,8 @@ Harness Forge 是一个 npm 包，包含多个插件行（row）。每一行都�
 独立的可选 DSH 插件，装了之后 Harness Forge 会配合使用：
 
 - [能力目录](https://github.com/kirkchinese/dsh-capability-catalog)（`@kirkchinese/dsh-capability-catalog`）：导入的 stdio MCP 服务经它的精简索引提供；
-- [Recollect](https://github.com/kirkchinese/DSH-Recollect)（`@kirkchinese/dsh-recollect`）：记忆与指令文件；Harness Forge 的指令文件行会让位给它；
-- [dsh-chat-import](https://github.com/Nwflower/dsh-chat-import)（`dsh-chat-import`）：把 Claude Code、Codex、OpenCode 等 40 多种智能体的对话导入为可以接着聊的 DSH 会话。Harness Forge 的会话导入会让位给它；首次打开时的提示条或 **更多 → 导入会话** 里的 **安装** 通过 DSH 的插件管理器安装它。
+- [Recollect](https://github.com/kirkchinese/DSH-Recollect)（`@kirkchinese/dsh-recollect`）：记忆与指令文件；Harness Forge 会把 Claude Code 和 Codex 的指令文件交给它；
+- [dsh-chat-import](https://github.com/Nwflower/dsh-chat-import)（`dsh-chat-import`）：把 Claude Code、Codex、OpenCode 等 40 多种智能体的对话导入为可以接着聊的 DSH 会话。Harness Forge 的会话导入会让位给它；**导入会话** 页顶部那一行里的 **安装** 通过 DSH 的插件管理器安装它。
 
 ## 安全
 
@@ -153,10 +167,10 @@ Harness Forge 是一个 npm 包，包含多个插件行（row）。每一行都�
 
 为任何一个 agent 工具写的插件，都应该能原样在 DSH 里使用，作者不必改动任何东西。为此有四个目标：
 
-1. **一次编写，在 DSH 里直接用。** Claude Code、Codex、OpenCode 的插件和通用格式无需改动就能在 DSH 运行。*现状：这四类都已支持；DSH 没有对应功能的部分会列出原因。*
+1. **一次编写，在 DSH 里直接用。** 为其他编程工具写的插件和通用格式无需改动就能在 DSH 运行。*现状：已能读取七个工具的插件；DSH 没有对应功能的部分会列出原因。*
 2. **兼容性可以验证。** 每个工具的插件约定都写成数据，并注明出自哪份文档；每周用它读一遍 Harness Forge 所列插件市场里的全部插件，结果作为兼容性报告公开发布。*现状：检查每周读取约 2,700 个插件，报告目前是 CI 的产物文件。*
-3. **缺口大家一起补。** **用 AI 补上** 为 DSH 缺少的功能（比如状态栏）写出的适配器可以分享、复用，逐步形成人人可装的适配器库。*现状：适配器在本地编写和安装，下一步是分享。*
-4. **支持更多工具。** Gemini CLI、Cursor、GitHub Copilot 和 Kimi Code 的插件，真实插件里已经带着它们的清单。*现状：已能读取 Gemini CLI 扩展的技能和 MCP 服务；其余几个尚未开始，很适合作为参与的起点。*
+3. **缺的东西大家一起补。** **用 AI 补上** 为 DSH 缺少的功能写出的适配器可以分享、复用，逐步形成人人可装的适配器库。*现状：适配器在本地编写和安装，下一步是分享。*
+4. **每个工具的每个部分都能用。** *现状：Gemini CLI、Cursor、Copilot CLI 和 Kimi Code 的 hook 还没有支持，很适合作为参与的起点。*
 
 欢迎参与其中任何一项：见 [参与开发](#参与开发)，以及标为 [help wanted](https://github.com/kirkchinese/harness-forge/labels/help%20wanted) 的 issue。
 
@@ -164,7 +178,7 @@ Harness Forge 是一个 npm 包，包含多个插件行（row）。每一行都�
 
 欢迎参与，很多事不需要写多少代码。最容易入手的几件：
 
-- **报告在 DSH 里不能用的插件**，附上 Harness Forge 对它的显示和 **更多 › 诊断** 里的文字；
+- **报告在 DSH 里不能用的插件**，附上 Harness Forge 对它的显示和 **诊断** 页给你复制的报告；
 - **把插件或仓库加进语料**（[`sources.json`](scripts/corpus-check/sources.json)），让 Forge 的真实代码每周读它一次；
 - **为缺口写适配器**，做成独立的 DSH 插件，见 [移植](docs/user/porting.zh.md)；
 - **跟上 DSH 的新版本。**

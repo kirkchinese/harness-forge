@@ -5,13 +5,12 @@
  * configured (`skillRoots`) are scanned whole. Both are mutable so installing
  * or removing a plugin does not restart the host; each change invalidates the
  * DSH skill catalog. Loading a skill renders it as Claude Code
- * would (`${CLAUDE_SKILL_DIR}`, `${CLAUDE_PLUGIN_ROOT}`, `` !`cmd` ``).
+ * would (`${CLAUDE_SKILL_DIR}`, `${CLAUDE_PLUGIN_ROOT}`, `` !`cmd` ``), then
+ * adds the note on its harness's tool names (`capabilities/tool-names.ts`).
  * @module @kirkchinese/harness-forge
  */
-import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { readdirSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import type {
   SkillCandidate,
   SkillDefinition,
@@ -34,6 +33,8 @@ import { pathPatternMatches } from '../hooks/condition.js'
 import type { ForeignShell } from '../hooks/shell.js'
 import { untrustedShell, type TrustCheck } from '../forge/trust.js'
 import { renderBody, type RenderContext } from '../shared/render.js'
+import { nativeSkills, skillFileHash } from '../shared/native-skills.js'
+import { toolDialect, withToolNameNote, type ToolLookup } from '../capabilities/tool-names.js'
 
 /** The provider label used by the registry and diagnostics. */
 export const PROVIDER_NAME = 'harness-forge'
@@ -52,6 +53,8 @@ export interface SkillRootOrigin {
   readonly projectRoot?: string
   /** Whose skills these are, for what `@file` may attach; a configured root (no plugin) is the person's own. */
   readonly scope?: 'user' | 'project' | 'plugin'
+  /** The harness the skills are written for (a plugin's `source`), whose tool names the note maps (`capabilities/tool-names.ts`). */
+  readonly harness?: string
 }
 
 interface SkillLocator {
@@ -88,7 +91,14 @@ export class ForeignSkillProvider implements SkillProvider {
     private readonly worked?: WorkedFiles,
     /** A project's skill runs shell lines only while its workspace is trusted, checked each time it renders. */
     private readonly trust?: TrustCheck,
+    /** Which tools DSH has, for the note mapping a skill's tool names (`knownTools`); DSH's own list when absent. */
+    private readonly tools?: () => ToolLookup,
   ) {}
+
+  /** A loaded body with the note on the tool names of its harness, after it. */
+  private noted(content: string, origin: SkillRootOrigin | undefined): string {
+    return withToolNameNote(content, toolDialect(origin?.harness), 'skill', this.tools?.())
+  }
 
   /** Attach the registration-scoped invalidation capability. */
   attach(control: SkillProviderControl): void {
@@ -159,11 +169,11 @@ export class ForeignSkillProvider implements SkillProvider {
     // The person's own and the project's skills sit nearer than plugins in DSH's catalog and win a shared
     // name outright; Claude Code keeps both by naming plugin skills `plugin:skill`. A plugin skill such a
     // skill would hide is listed as `<plugin>-<skill>`, as `/plugin:command` is `/plugin-command`.
-    const native = nativeSkillNames(options.cwd)
+    const native = nativeSkills(options.cwd)
     const add = (candidate: SkillCandidate | undefined, bodyPath: string, origin: SkillRootOrigin): void => {
       if (candidate === undefined) return
       // The same skill installed in both places: DSH's own copy serves it.
-      if (native.get(candidate.name)?.has(contentHash(bodyPath) ?? '') === true) return
+      if (native.get(candidate.name)?.has(skillFileHash(bodyPath) ?? '') === true) return
       const prefixed = origin.pluginName !== undefined && native.has(candidate.name) ? `${kebab(origin.pluginName)}-${candidate.name}` : candidate.name
       // Two plugins may ship a skill with the same name; the later one stays
       // reachable under a stable suffix instead of breaking the catalog.
@@ -213,13 +223,13 @@ export class ForeignSkillProvider implements SkillProvider {
     const asset = readMarkdownAsset(bodyPath)
     if (asset === undefined) return undefined
     const origin = this.originOf(bodyPath)
-    if (this.shell === undefined) return asset.body
-    return (await renderBody(asset.body, {
+    if (this.shell === undefined) return this.noted(asset.body, origin)
+    return this.noted((await renderBody(asset.body, {
       ...this.renderContext(bodyPath, origin ?? {}, asset.data, cwd, this.shell),
       rawArguments,
       ...(sessionId !== undefined ? { sessionId } : {}),
       ...(signal !== undefined ? { signal } : {}),
-    })).text
+    })).text, origin)
   }
 
   /**
@@ -261,13 +271,13 @@ export class ForeignSkillProvider implements SkillProvider {
     const description = frontmatter.description.length > 0 ? frontmatter.description : firstLine(asset.body)
     if (description === undefined) return undefined
     const sessionId = (options as { scope?: { session?: { header?: { id?: unknown } } } }).scope?.session?.header?.id
-    const content = this.shell === undefined
+    const content = this.noted(this.shell === undefined
       ? asset.body
       : (await renderBody(asset.body, {
           ...this.renderContext(locator.bodyPath, locator.origin, asset.data, options.cwd ?? process.cwd(), this.shell),
           ...(typeof sessionId === 'string' ? { sessionId } : {}),
           ...(options.signal !== undefined ? { signal: options.signal } : {}),
-        })).text
+        })).text, locator.origin)
     this.onLoad?.(locator.bodyPath)
     return {
       name: candidate.name,
@@ -316,50 +326,6 @@ export class ForeignSkillProvider implements SkillProvider {
 /** The name a skill body falls back to: its directory for `SKILL.md`, else the file's stem. */
 function fallbackNameOf(bodyPath: string): string {
   return /^SKILL\.md$/iu.test(basename(bodyPath)) ? basename(dirname(bodyPath)) : stem(basename(bodyPath))
-}
-
-/**
- * Names of the skills DSH itself lists from the person's and the project's
- * roots: `~/.dsh/skills`, `$DSH_AGENTS_HOME` (else `~/.agents`) `/skills`,
- * and `.dsh/skills`, `.agents/skills` of the project: the session directory and
- * its parents up to the repository root, below the home directory.
- * @returns each name with the content hashes of its copies.
- */
-function nativeSkillNames(cwd: string | undefined): Map<string, Set<string>> {
-  const home = resolve(homedir())
-  const roots = [
-    join(process.env['DSH_HOME'] ?? join(home, '.dsh'), 'skills'),
-    join(process.env['DSH_AGENTS_HOME'] ?? join(home, '.agents'), 'skills'),
-  ]
-  for (let dir = cwd === undefined ? undefined : resolve(cwd); dir !== undefined && dir.toLowerCase() !== home.toLowerCase();) {
-    roots.push(join(dir, '.dsh', 'skills'), join(dir, '.agents', 'skills'))
-    const parent = dirname(dir)
-    dir = parent === dir || isFile(join(dir, '.git')) || existsSync(join(dir, '.git')) ? undefined : parent
-  }
-  const out = new Map<string, Set<string>>()
-  for (const root of roots) {
-    for (const child of childDirectories(root)) {
-      const bodyPath = join(root, child, 'SKILL.md')
-      if (!isFile(bodyPath)) continue
-      const asset = readMarkdownAsset(bodyPath)
-      const name = typeof asset?.data['name'] === 'string' ? asset.data['name'] : child
-      const hashes = out.get(name) ?? new Set<string>()
-      hashes.add(contentHash(bodyPath) ?? '')
-      out.set(name, hashes)
-    }
-  }
-  return out
-}
-
-/** sha256 of a file with line endings normalised, or undefined when unreadable. */
-function contentHash(path: string): string | undefined {
-  // On a link to a network share the path is not on: as unreadable (see `leadsToShare`).
-  if (leadsToShare(path)) return undefined
-  try {
-    return createHash('sha256').update(readFileSync(path, 'utf8').replace(/\r\n/gu, '\n')).digest('hex')
-  } catch {
-    return undefined
-  }
 }
 
 function kebab(value: string): string {

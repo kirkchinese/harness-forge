@@ -12,7 +12,9 @@ import { homedir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import {
+  appBinding,
   assess,
+  type AppBinding,
   dialects,
   fingerprintPlugin,
   HarnessError,
@@ -20,6 +22,15 @@ import {
   dialectOf,
   harnessInstalls,
   type HarnessInstalls,
+  groupSame,
+  identityOf,
+  partDigest,
+  partKey,
+  runsBetter,
+  sameness,
+  type PluginIdentity,
+  type SameAs,
+  type SamenessBasis,
   planPlugin,
   scanRoot,
   shortHash,
@@ -33,15 +44,18 @@ import {
   type ReceiptAction,
   type ReceiptComponent,
 } from '@kirkchinese/harness-forge-core'
-import { pluginDataDir } from '../mcp/mount.js'
+import { foreignServerName, mcpServerName, pluginDataDir } from '../mcp/mount.js'
 import { deleteReceipt, isPrunable, neededForUndo, readReceipt, receiptIds, receiptPath, receiptsToPrune, writeReceipt } from './receipts.js'
 import { loggerOf, messageOf } from '../shared/util.js'
 import { mountKindOf, ROW_OF_KIND, type MountKind, type Mounter, type MountScope } from './contract.js'
 import { LiveMounts } from './live-mounts.js'
+import { countsAsFailure, repeatOf } from './repeated.js'
 import type { UserConfigStore } from './user-config-store.js'
 import { effectiveValues, missingOptions, userConfigOptions, type UserConfigOption, type UserConfigValue } from '../shared/user-config.js'
 import { redactSecrets, rememberSensitiveDefaults } from '../shared/secret-values.js'
 import { followingChanges, followingOf, newHarnessInstall, withHarnessInstall, type Following } from './follow.js'
+import { nativeSkills, skillFileHash } from '../shared/native-skills.js'
+import { dataLastUsed, movePluginData, removePluginData } from '../shared/plugin-environment.js'
 import {
   isTransient,
   loadState,
@@ -86,6 +100,18 @@ export interface ApplyResult {
   readonly receipt: Receipt
   readonly outcomes: readonly ComponentOutcome[]
   readonly alreadyInstalled: boolean
+  /** Data folders a switch to another copy left unused ({@link Ledger.switchNow}). */
+  readonly dataLeft?: readonly DataLeft[]
+}
+
+/**
+ * A data folder no copy uses after a switch or a merge: the copy removed (`pluginId`, read as `source`) whose
+ * `${CLAUDE_PLUGIN_DATA}` it was, and where it stays. Nothing deletes it: the person decides.
+ */
+export interface DataLeft {
+  readonly pluginId: string
+  readonly source: string
+  readonly path: string
 }
 
 /** Result of installing one plugin (plan + apply). */
@@ -105,17 +131,49 @@ export interface LiveInstall {
   plan?: Plan
   /** A first install that failed but left registrations live: listed, never written, withdrawn on removal or the next install. */
   readonly unrecorded?: true
+  /**
+   * The names of the commands of the copy this one takes over from ({@link Ledger.switchNow}), by this one's component
+   * ids: its first apply registers them under these names, so `/greet-hello` stays `/greet-hello`.
+   */
+  readonly commandNames?: ReadonlyMap<string, string>
 }
 
 /** Observations kept per component: the newest per signal, bounded. */
 const MAX_OBSERVATIONS = 96
 const PERSIST_DELAY_MS = 500
+/** The longest pause between tries of a write that keeps failing, and the try from which it is said. */
+const PERSIST_RETRY_MAX_MS = 30_000
+const PERSIST_FAILURES_SAID = 3
+/** How long the last write, as Harness Forge stops, is tried again while it fails transiently. */
+const LAST_WRITE_MS = 2_000
 /**
  * How long after startup or an apply receipts are pruned: past the burst of applies a start makes (every row that
  * starts re-applies its kind), so pruning runs once, when the ledger is quiet, not on the way of a page load.
  */
 const PRUNE_DELAY_MS = 5_000
 const GLOBAL_SCOPE: MountScope = {}
+
+/** Kinds of part a copy of which elsewhere serves instead (see `identity.ts`): a skill and an MCP server are the same by name and content. */
+const TWIN_KINDS: ReadonlySet<MountKind> = new Set(['skill', 'mcp'])
+/** How long DSH's own skills, once read, answer for the applies that follow (a startup applies every plugin). */
+const NATIVE_SKILLS_TTL_MS = 2_000
+
+/** The outcome of a part another copy of the same part serves (see {@link SameAs}). */
+export function sameAsOutcome(componentId: string, twin: SameAs): ComponentOutcome {
+  const where = twin.by === 'dsh' ? `DSH's own skills (${twin.path ?? twin.name})` : `${twin.name}${twin.source !== undefined ? ` from ${dialectOf(twin.source)?.label ?? twin.source}` : ''}`
+  return { componentId, status: 'skipped', level: 'L0', evidence: 'source', message: `not mounted again: the same part is served by ${where}`, skippedBy: 'same-as', sameAs: twin }
+}
+
+/** A set of migrated plugins that are one plugin (see `identity.ts`), migrated from several harnesses by an older Harness Forge. */
+export interface DuplicateSet {
+  readonly name: string
+  readonly basis: SamenessBasis
+  /**
+   * Each copy, the one that runs best first, with the keys of its parts (`<kind>:<name>`) and the name DSH registers
+   * each of its MCP servers under, by part key ({@link dshServerNames}).
+   */
+  readonly members: ReadonlyArray<{ readonly id: string; readonly source: string; readonly version?: string; readonly parts: readonly string[]; readonly servers: Readonly<Record<string, string>> }>
+}
 
 /** The outcome of a component whose row is off. */
 export function inactive(componentId: string, kind: MountKind): ComponentOutcome {
@@ -158,6 +216,16 @@ function skipped(componentId: string, message: string): ComponentOutcome {
   return { componentId, status: 'skipped', level: 'L0', evidence: 'source', message }
 }
 
+/**
+ * The outcome of an MCP server that only works inside its app (`appBinding`, core): not started, since every call that
+ * needs the app fails here, until the person starts it anyway (`startAnyway`; detection can be wrong, and the app's
+ * vendor may lift its check).
+ */
+export function appOnly(componentId: string, binding: AppBinding): ComponentOutcome {
+  const why = binding.variables.length > 0 ? `it needs ${binding.variables.join(', ')}, which only the app sets` : `${binding.command ?? 'its command'} is the app's own runtime`
+  return { componentId, status: 'skipped', level: 'L0', evidence: 'source', message: `not started: only works inside the Codex app (${why}); switch it on to start it anyway`, skippedBy: 'app-only' }
+}
+
 /** What an outcome's message starts with when a part waits for `userConfig` values; the keys follow. */
 export const NEEDS_CONFIGURATION = 'needs configuration: '
 
@@ -187,7 +255,10 @@ export class Ledger {
   readonly mounters = new Map<MountKind, Mounter>()
   disposed = false
   queue: Promise<unknown> = Promise.resolve()
-  persistTimer: NodeJS.Timeout | undefined
+  private persistTimer: NodeJS.Timeout | undefined
+  private persistFailures = 0
+  /** The last write is done ({@link seal}): nothing is written any more. */
+  private sealed = false
   /** The receipt pruning scheduled and not yet run (see {@link schedulePrune}). */
   pruneTimer: NodeJS.Timeout | undefined
   /** Settles when the scheduled pruning has run; undefined while none is scheduled or running. */
@@ -207,6 +278,17 @@ export class Ledger {
   private writeRefusal: { readonly message: string; readonly suggestion: string } | undefined
   /** The `userConfig` values people gave; without it, parts get the declared defaults. */
   userConfig: UserConfigStore | undefined
+  /**
+   * What else goes when a plugin is removed in favour of another copy of it ({@link switchNow}, {@link mergeNow}): its
+   * receipts, options and sign-ins, as on removal; its data folder stays. Set by the shared service.
+   */
+  retire: ((id: string) => Promise<void>) | undefined
+  /** The key (`<kind>:<name>=<digest>`) of each skill and MCP server mounted, by plugin and part: what a copy of the same part is matched against. */
+  private readonly partKeys = new Map<string, Map<string, string>>()
+  /** The copies another copy is taking over from right now ({@link switchNow}): they hold none of their command names. */
+  private readonly replacing = new Set<string>()
+  /** DSH's own skills as last read (see {@link NATIVE_SKILLS_TTL_MS}). */
+  private native: { readonly at: number; readonly skills: Map<string, Map<string, string>> } | undefined
 
   constructor(
     readonly ctx: Context,
@@ -369,11 +451,20 @@ export class Ledger {
     const state: CompatState = loaded.state
     const current = this.readHarnesses()
     this.begin(state.plugins.length)
+    const switches: Array<{ readonly id: string; readonly root: string; readonly harness: string }> = []
     for (const stored of state.plugins) {
       try {
-        if (!this.live.has(stored.id)) await this.restoreRecord(withHarnessInstall(stored, current, homedir()), current)
+        const elsewhere = this.live.has(stored.id) ? undefined : await this.restoreRecord(withHarnessInstall(stored, current, homedir()), current)
+        if (elsewhere !== undefined) switches.push({ id: stored.id, ...elsewhere })
       } finally {
         this.step()
+      }
+    }
+    for (const { id, root, harness } of switches) {
+      try {
+        await this.switchNow(id, root, harness)
+      } catch (error: unknown) {
+        this.faultOf(error)
       }
     }
     this.persist()
@@ -381,8 +472,15 @@ export class Ledger {
   }
 
   /** Restore one record, following its harness: to the folder of a new version, or detached when no longer run. */
-  private async restoreRecord(stored: InstalledPluginRecord, current: HarnessInstalls): Promise<void> {
+  private async restoreRecord(stored: InstalledPluginRecord, current: HarnessInstalls): Promise<{ readonly root: string; readonly harness: string } | undefined> {
     const following = followingOf(stored, current)
+    const elsewhere = following.kind === 'detached' && following.reason === 'uninstalled' ? this.sameElsewhere(stored, current) : undefined
+    if (elsewhere !== undefined) {
+      // Uninstalled from its harness while DSH was closed, and another harness still has it: taken from that copy once
+      // every record is restored (that copy may be migrated already, and is merged with it then).
+      this.keepDetached(stored, 'uninstalled')
+      return elsewhere
+    }
     if (following.kind === 'detached' || (following.kind === 'none' && stored.detached !== undefined)) {
       this.keepDetached(stored, following.kind === 'detached' ? following.reason : stored.detached!.reason)
       return
@@ -451,6 +549,8 @@ export class Ledger {
     for (const mounter of this.mounters.values()) await mounter.settle?.(GLOBAL_SCOPE).catch(() => undefined)
     // A registration that could not be withdrawn stays shown as such: following again retries nothing, removing does.
     this.keepDetached(install.record, reason, failed.map(({ mount, reason: why }) => failedToSwitchOff(mount.componentId, why)))
+    this.partKeys.delete(id)
+    await this.releaseTwinsNow(id)
   }
 
   /**
@@ -523,7 +623,19 @@ export class Ledger {
     if (install === undefined || install.unrecorded === true) return
     const following: Following = followingOf(install.record, current)
     if (!followingChanges(install.record, following)) return
-    if (following.kind === 'detached') return this.detachNow(id, following.reason)
+    if (following.kind === 'detached') {
+      // Uninstalled from its harness while another harness still has it: it goes on from that copy.
+      const elsewhere = following.reason === 'uninstalled' ? this.sameElsewhere(install.record, current) : undefined
+      if (elsewhere !== undefined) {
+        try {
+          await this.switchNow(id, elsewhere.root, elsewhere.harness)
+          return
+        } catch (error: unknown) {
+          this.faultOf(error)
+        }
+      }
+      return this.detachNow(id, following.reason)
+    }
     if (following.kind === 'none') return
     const { detached, ...record } = install.record
     install.record = { ...record, harnessInstall: following.identity }
@@ -560,6 +672,287 @@ export class Ledger {
       this.keepDetached(previous, previous.detached!.reason)
       throw error
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // The same thing twice (see core `identity.ts`)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * The copy that already serves a skill or MCP server: the same part (kind, name, content and, for a server, the name
+   * DSH registers it under) mounted for another migrated plugin, or the person's own settings of another harness. The
+   * first to mount keeps it; restore applies records in the ledger's order, so it is the same one at every start. A
+   * skill DSH loads itself is still mounted (see {@link dshCopyOf}).
+   */
+  private twinOf(plugin: ForeignPlugin, key: string): SameAs | undefined {
+    for (const [pluginId, keys] of this.partKeys) {
+      if (pluginId === plugin.id) continue
+      const install = this.live.get(pluginId)
+      if (install === undefined || install.record.detached !== undefined) continue
+      const live = install.mounts.componentIds()
+      for (const [componentId, other] of keys) {
+        if (other === key && live.has(componentId)) return { by: 'forge', name: install.record.displayName ?? install.record.name, pluginId, componentId, source: install.record.source }
+      }
+    }
+    return undefined
+  }
+
+  /**
+   * DSH's own skill of the same name and `SKILL.md` (the person's roots; a project's are the skills row's, per
+   * session). The part stays mounted: the skills row hides it while DSH's copy exists and lists it again the moment that
+   * copy is deleted. Only the workbench reads it as provided.
+   */
+  dshCopyOf(component: ForeignComponent): SameAs | undefined {
+    if (component.kind !== 'skill') return undefined
+    const path = this.nativeSkillsNow().get(component.frontmatter.name)?.get(skillFileHash(component.bodyPath) ?? '')
+    return path !== undefined && resolve(path) !== resolve(component.bodyPath) ? { by: 'dsh', name: dirname(dirname(path)), path } : undefined
+  }
+
+  private nativeSkillsNow(): Map<string, Map<string, string>> {
+    const now = Date.now()
+    if (this.native === undefined || now - this.native.at > NATIVE_SKILLS_TTL_MS) this.native = { at: now, skills: nativeSkills() }
+    return this.native.skills
+  }
+
+  /**
+   * Mount the parts that were left to a copy in `pluginId` that no longer serves them (removed, switched off, detached).
+   * Queue-owned, like the operations that call it.
+   */
+  async releaseTwinsNow(pluginId: string): Promise<void> {
+    for (const install of [...this.live.values()]) {
+      if (install.record.id === pluginId || install.record.detached !== undefined || install.unrecorded === true) continue
+      const waiting = [...install.outcomes.values()].filter(outcome => outcome.skippedBy === 'same-as' && outcome.sameAs?.pluginId === pluginId)
+      if (waiting.length === 0) continue
+      for (const outcome of waiting) install.outcomes.delete(outcome.componentId)
+      try {
+        await this.applyNow(install.plan ?? this.planNow(install.record.root, install.record.source))
+      } catch (error: unknown) {
+        this.faultOf(error)
+      }
+    }
+  }
+
+  /** A record's identity: the one its last apply stored, else read from its folder now. */
+  private identityOfRecord(install: LiveInstall): PluginIdentity | undefined {
+    if (install.record.identity !== undefined) return install.record.identity
+    const plugin = this.tryScan(install)
+    return plugin === undefined || plugin.manifest['scope'] === 'user' ? undefined : identityOf(plugin, install.record.harnessInstall?.key)
+  }
+
+  /**
+   * The plugins migrated more than once, from several harnesses (an older Harness Forge migrated each copy): offered to
+   * be merged, never merged here. The person's own settings are compared part by part instead (see {@link twinOf}).
+   */
+  duplicates(): DuplicateSet[] {
+    const items = [...this.live.values()]
+      .filter(install => install.unrecorded !== true && !install.record.id.endsWith(':user'))
+      .flatMap(install => {
+        const identity = this.identityOfRecord(install)
+        return identity === undefined ? [] : [{ id: install.record.id, source: install.record.source, name: install.record.name, identity }]
+      })
+    return groupSame(items, item => item.identity, item => item.source)
+      .filter(group => group.members.length > 1 && group.basis !== undefined)
+      .map(group => ({
+        name: group.members[0]!.identity.name,
+        basis: group.basis!,
+        members: group.members.map(({ id, source, name, identity }) => ({
+          id,
+          source,
+          ...(identity.version !== undefined ? { version: identity.version } : {}),
+          parts: identity.parts.map(part => part.key),
+          servers: dshServerNames({ source, name }, identity),
+        })),
+      }))
+  }
+
+  /**
+   * The copy that serves a skill or MCP server instead, as the overview reads it: DSH's own skill ({@link dshCopyOf}),
+   * else, for a plugin not migrated yet, the copy that would serve it were it migrated now ({@link twinOf}).
+   */
+  twinFor(plugin: ForeignPlugin, component: ForeignComponent): SameAs | undefined {
+    if (component.kind !== 'skill' && component.kind !== 'mcp') return undefined
+    return this.dshCopyOf(component) ?? this.twinOf(plugin, twinKey(plugin, component))
+  }
+
+  /**
+   * Take a migrated plugin from another copy of it (`root`, read as `source`): the copy the person chose, or the one
+   * another harness still has when its own harness uninstalled it. The old copy's registrations are withdrawn first:
+   * DSH's command registry holds a name once, and its servers and hooks must have stopped before its data folder moves
+   * (Windows refuses to rename a folder a process holds open). The new copy is applied with the old one's options, the
+   * parts switched off there off, those started anyway there started, its commands under the old one's names, and the
+   * old one's data folder when it has none of its own (`dataLeft` says where a folder no copy uses stays). Then the old
+   * one is removed; if the new one cannot be applied, the old one mounts again as it was. A copy that is migrated
+   * already is merged with it instead ({@link mergeNow}).
+   */
+  async switchNow(id: string, root: string, source: string): Promise<ApplyResult> {
+    this.assertAlive()
+    const old = this.live.get(id)
+    if (old === undefined) throw new HarnessError('not-installed', `no installed plugin ${id}`)
+    const plan = this.planNow(root, source)
+    if (plan.pluginId === id) return this.rerootNow(id, root, source)
+    if (this.live.has(plan.pluginId)) {
+      const dataLeft = await this.mergeNow(plan.pluginId, [id])
+      const merged = await this.applyNow(this.live.get(plan.pluginId)?.plan ?? plan)
+      return dataLeft.length > 0 ? { ...merged, dataLeft } : merged
+    }
+    const plugin = this.scanRoot(resolve(root), source)
+    await this.carryOptions(id, plugin)
+    const copies = [{ id, record: old.record }]
+    const disabled = carriedSwitches(plugin, copies)
+    const startAnyway = carriedStarts(plugin, copies)
+    const harnessInstall = newHarnessInstall(plugin.root, plugin.displayName ?? plugin.name, plugin.source, harnessInstalls(homedir()), homedir())
+    const [from, to] = [pluginDataDir(this.dataRoot, id), pluginDataDir(this.dataRoot, plan.pluginId)]
+    let result: ApplyResult
+    let moved: 'moved' | 'copied' | 'kept' = 'kept'
+    this.replacing.add(id)
+    try {
+      try {
+        await this.release(id, old)
+      } catch (error: unknown) {
+        await this.remount(old)
+        throw error
+      }
+      moved = movePluginData(from, to)
+      // Applied as a record that exists already, so it starts with the switches and names carried over.
+      const now = new Date().toISOString()
+      this.live.set(plan.pluginId, {
+        record: { id: plan.pluginId, source: plugin.source, name: plugin.name, root: plugin.root, installedAt: now, components: [], receipts: [], ...(disabled.length > 0 ? { disabled } : {}), ...(startAnyway.length > 0 ? { startAnyway } : {}), ...(harnessInstall !== undefined ? { harnessInstall } : {}) },
+        mounts: new LiveMounts(this.faultOf),
+        outcomes: new Map(),
+        commandNames: carriedNames(plugin, copies),
+      })
+      try {
+        result = await this.applyNow(plan)
+      } catch (error: unknown) {
+        if (this.live.get(plan.pluginId)?.record.planId === undefined) this.live.delete(plan.pluginId)
+        // The old copy runs again as it did, with its folder.
+        if (moved === 'moved') movePluginData(to, from)
+        else if (moved === 'copied') removeQuietly(to)
+        await this.remount(old)
+        throw error
+      }
+    } finally {
+      this.replacing.delete(id)
+    }
+    await this.removeCopy(id)
+    this.persist()
+    return existsSync(from) ? { ...result, dataLeft: [{ pluginId: id, source: old.record.source, path: from }] } : result
+  }
+
+  /**
+   * Merge copies of one plugin migrated from several harnesses into `keep`: the others are removed, their options fill
+   * the options `keep` has no value for, a part is off afterwards only when every copy that has it had it off (what ran
+   * keeps running, once), and a server started anyway in any copy is started anyway. `keep` keeps its data folder; one
+   * that has none takes over the folder of the removed copy used last, every copy's servers stopped while it moves.
+   * @returns the data folders no copy uses any more, which stay where they are.
+   */
+  async mergeNow(keep: string, remove: readonly string[]): Promise<DataLeft[]> {
+    this.assertAlive()
+    const kept = this.live.get(keep)
+    if (kept === undefined) throw new HarnessError('not-installed', `no installed plugin ${keep}`)
+    const others = remove.filter(id => id !== keep).map((id) => {
+      const install = this.live.get(id)
+      if (install === undefined) throw new HarnessError('not-installed', `no installed plugin ${id}`)
+      return { id, record: install.record }
+    })
+    if (others.length === 0) return []
+    const plugin = this.scanRoot(kept.record.root, kept.record.source)
+    for (const { id } of others) await this.carryOptions(id, plugin)
+    const copies = [{ id: keep, record: kept.record }, ...others]
+    const off = new Set(carriedSwitches(plugin, copies))
+    const startAnyway = carriedStarts(plugin, copies)
+    const keptOff = new Set(kept.record.disabled ?? [])
+    for (const { id } of others) await this.teardown(id)
+    const folders = others.map(({ id, record }) => ({ pluginId: id, source: record.source, path: pluginDataDir(this.dataRoot, id) }))
+    const keptFolder = pluginDataDir(this.dataRoot, keep)
+    const last = existsSync(keptFolder)
+      ? undefined
+      : folders.map(folder => ({ folder, at: dataLastUsed(folder.path) })).filter(item => item.at !== undefined).sort((a, b) => b.at! - a.at!)[0]?.folder
+    let restart = startAnyway.some(componentId => kept.record.startAnyway?.includes(componentId) !== true)
+    if (last !== undefined) {
+      try {
+        // The kept copy's servers and hooks stop too while the folder moves, and start again with it.
+        await this.release(keep, kept)
+        movePluginData(last.path, keptFolder)
+      } catch (error: unknown) {
+        this.faultOf(error)
+      }
+      restart = true
+    }
+    const install = this.live.get(keep)
+    if (install !== undefined && startAnyway.length > 0) install.record = { ...install.record, startAnyway: [...new Set([...install.record.startAnyway ?? [], ...startAnyway])] }
+    for (const { id } of others) await this.retireCopy(id)
+    if (restart && this.live.has(keep)) await this.applyNow(this.live.get(keep)!.plan ?? this.planNow(kept.record.root, kept.record.source))
+    for (const component of plugin.components) {
+      if (keptOff.has(component.id) !== off.has(component.id)) await this.setEnabledNow(keep, component.id, !off.has(component.id))
+    }
+    this.persist()
+    return folders.filter(folder => existsSync(folder.path))
+  }
+
+  /** Remove a copy merged into another: its registrations, then what removal takes (receipts, options, sign-ins), and what it served mounts in the other. */
+  private async removeCopy(id: string): Promise<void> {
+    if (!await this.teardown(id)) return
+    await this.retireCopy(id)
+  }
+
+  /** What removal takes of a copy out of the ledger already (receipts, options, sign-ins; not its data folder), and what it served mounts in the others. */
+  private async retireCopy(id: string): Promise<void> {
+    try {
+      await this.retire?.(id)
+    } catch (error: unknown) {
+      this.faultOf(error)
+    }
+    await this.releaseTwinsNow(id)
+  }
+
+  /** Mount again what a copy that stays had mounted before it was released ({@link release}), as at its last apply. */
+  private async remount(install: LiveInstall): Promise<void> {
+    if (install.record.detached !== undefined || this.live.get(install.record.id) !== install) return
+    try {
+      await this.applyNow(this.planNow(install.record.root, install.record.source))
+    } catch (error: unknown) {
+      this.faultOf(error)
+    }
+  }
+
+  /** Give `plugin` the option values of the copy `from` for the options it has none for. */
+  private async carryOptions(from: string, plugin: ForeignPlugin): Promise<void> {
+    const store = this.userConfig
+    if (store === undefined) return
+    const declared = userConfigOptions(plugin.manifest)
+    if (declared.length === 0) return
+    try {
+      await store.ensure(from)
+      await store.ensure(plugin.id)
+      const sensitive = new Set(declared.filter(option => option.sensitive).map(option => option.key))
+      const theirs = store.savedAs(from, sensitive)
+      const mine = store.savedAs(plugin.id, sensitive)
+      const set = Object.fromEntries(declared.flatMap(option => (Object.hasOwn(theirs, option.key) && !Object.hasOwn(mine, option.key) ? [[option.key, theirs[option.key]!]] : [])))
+      if (Object.keys(set).length > 0) await store.save(plugin.id, set, [], sensitive)
+    } catch (error: unknown) {
+      this.faultOf(new Error(`the options of ${from} could not be carried over to ${plugin.id}: ${messageOf(error)}`))
+    }
+  }
+
+  /**
+   * Another harness's install of the same plugin, the one that runs best, when the record's own harness no longer lists
+   * it: what following takes it from instead of detaching it. Only installs whose name is the plugin's are read.
+   */
+  private sameElsewhere(record: InstalledPluginRecord, current: HarnessInstalls): { readonly root: string; readonly harness: string } | undefined {
+    const identity = record.identity
+    if (identity === undefined || record.keptAt !== undefined) return undefined
+    const candidates = current.installs.flatMap((install) => {
+      if (install.harness === record.source || install.enabled === false) return []
+      if (install.key.split('@')[0]!.toLowerCase() !== identity.name && !install.root.toLowerCase().includes(identity.name)) return []
+      try {
+        const other = identityOf(scanRoot(install.root, install.harness), install.key)
+        return sameness(identity, other).same ? [{ root: install.root, harness: install.harness, identity: other }] : []
+      } catch {
+        return []
+      }
+    })
+    return candidates.sort((a, b) => runsBetter(a.identity, b.identity))[0]
   }
 
   /** How far applying records has got, while any are still being applied. */
@@ -610,18 +1003,22 @@ export class Ledger {
     if (existing?.record.detached !== undefined) {
       throw new HarnessError('not-installed', `${plan.pluginId} is no longer run by its harness: nothing of it mounts until it is kept or removed`, { suggestion: 'Keep it as your own copy, or remove it.' })
     }
+    if (existing !== undefined && plugin.formerIds !== undefined) rekey(existing, plugin.formerIds)
     const components = new Map(plugin.components.map(component => [component.id, component]))
     const outcomes = new Map<string, ComponentOutcome>(existing?.outcomes ?? [])
     const mounts = existing?.mounts ?? new LiveMounts(this.faultOf)
     /** The actions this apply registered: withdrawn again when the apply cannot be recorded. */
     const added = new Set<string>()
     const disabled = new Set(existing?.record.disabled ?? [])
+    const startAnyway = new Set(existing?.record.startAnyway ?? [])
     const commandNames = new Map<string, string>()
     for (const component of plugin.components) {
       const prior = outcomes.get(component.id)
       // A mounted command keeps its name across restarts; a failed one carries an error instead.
       if (component.kind === 'command' && (prior?.status === 'mounted' || prior?.status === 'verified') && prior.message !== undefined) {
         commandNames.set(component.id, prior.message)
+      } else if (component.kind === 'command' && existing?.commandNames?.has(component.id) === true) {
+        commandNames.set(component.id, existing.commandNames.get(component.id)!)
       }
     }
     const receiptId = randomUUID()
@@ -642,6 +1039,13 @@ export class Ledger {
       }
       if (disabled.has(component.id)) {
         outcomes.set(component.id, switchedOff(component.id))
+        receiptActions.push({ actionId: action.id, kind: action.kind, name: action.name, status: 'skipped' })
+        continue
+      }
+      // A server that only works inside its app is left out, unless the person started it anyway.
+      const bound = component.kind === 'mcp' && component.notStarted === undefined && !startAnyway.has(component.id) ? appBinding(component, process.env) : undefined
+      if (bound !== undefined) {
+        outcomes.set(component.id, appOnly(component.id, bound))
         receiptActions.push({ actionId: action.id, kind: action.kind, name: action.name, status: 'skipped' })
         continue
       }
@@ -672,6 +1076,15 @@ export class Ledger {
         receiptActions.push({ actionId: action.id, kind: action.kind, name: action.name, status: 'skipped' })
         continue
       }
+      // The same skill or MCP server another migrated plugin (or the person's own settings of another harness) already
+      // serves is not mounted again: it says which copy serves it.
+      const key = TWIN_KINDS.has(kind) ? twinKey(plugin, component) : undefined
+      const twin = key === undefined ? undefined : this.twinOf(plugin, key)
+      if (twin !== undefined) {
+        outcomes.set(component.id, sameAsOutcome(component.id, twin))
+        receiptActions.push({ actionId: action.id, kind: action.kind, name: action.name, status: 'skipped' })
+        continue
+      }
       used.add(mounter)
       try {
         const applied = await mounter.mount({
@@ -687,11 +1100,12 @@ export class Ledger {
         if (applied.disposer !== undefined) {
           mounts.add(action.id, { componentId: component.id, kind, dispose: applied.disposer })
           added.add(action.id)
+          if (key !== undefined) this.partKeys.set(plugin.id, new Map([...this.partKeys.get(plugin.id) ?? [], [component.id, key]]))
         }
         // Runtime evidence gathered before a restart stays attached to the component.
         outcomes.set(component.id, prior?.observations === undefined || applied.outcome.status === 'skipped'
           ? applied.outcome
-          : withObservations(applied.outcome, prior.observations))
+          : withObservations(applied.outcome, prior.observations, startAnyway.has(component.id)))
         receiptActions.push({
           actionId: action.id,
           kind: action.kind,
@@ -903,6 +1317,10 @@ export class Ledger {
       || install.plan?.actions.some(action => action.componentId === componentId) === true
       || (enabled && this.scanRoot(install.record.root, install.record.source).components.some(candidate => candidate.id === componentId))
     if (!known) throw new HarnessError('not-installed', `${pluginId} has no part ${componentId}`)
+    // A server left out as only working inside its app starts anyway once switched on, and is left out again once off.
+    const startAnyway = new Set(install.record.startAnyway ?? [])
+    if (enabled && install.outcomes.get(componentId)?.skippedBy === 'app-only') return this.startAnywayNow(install, componentId, true)
+    if (!enabled && startAnyway.has(componentId)) return this.startAnywayNow(install, componentId, false)
     const disabled = new Set(install.record.disabled ?? [])
     if (disabled.has(componentId) === !enabled) return false
     if (enabled) disabled.delete(componentId)
@@ -933,6 +1351,36 @@ export class Ledger {
     install.outcomes.set(componentId, switchedOff(componentId))
     this.refreshRecord(install)
     this.persist()
+    // A copy of this part elsewhere that it served mounts now.
+    await this.releaseTwinsNow(pluginId)
+    return true
+  }
+
+  /**
+   * Start a server that only works inside its app anyway (recorded in `startAnyway`, then mounted as at install), or
+   * stop doing so: it is withdrawn and left out again, as by default.
+   */
+  private async startAnywayNow(install: LiveInstall, componentId: string, start: boolean): Promise<boolean> {
+    const startAnyway = new Set(install.record.startAnyway ?? [])
+    if (start) startAnyway.add(componentId)
+    else startAnyway.delete(componentId)
+    install.record = { ...install.record, startAnyway: [...startAnyway] }
+    if (!start) {
+      const settle = new Set<Mounter>()
+      const { released, failed } = await install.mounts.release(candidate => candidate.componentId === componentId)
+      for (const mount of released) {
+        const mounter = this.mounters.get(mount.kind)
+        if (mounter !== undefined) settle.add(mounter)
+      }
+      for (const mounter of settle) await mounter.settle?.(GLOBAL_SCOPE).catch(() => undefined)
+      if (failed.length > 0) {
+        // Still live: it stays started anyway, so switching it off again retries.
+        install.record = { ...install.record, startAnyway: [...startAnyway, componentId] }
+        throw new HarnessError('runtime-failed', `${componentId}: ${failed.map(failure => failure.reason).join('; ')}`, { suggestion: 'Switch it off again to retry.' })
+      }
+    }
+    install.outcomes.delete(componentId)
+    await this.applyNow(install.plan ?? this.planNow(install.record.root, install.record.source))
     return true
   }
 
@@ -1038,6 +1486,17 @@ export class Ledger {
   async teardown(id: string): Promise<boolean> {
     const install = this.live.get(id)
     if (install === undefined) return false
+    await this.release(id, install)
+    this.live.delete(id)
+    this.partKeys.delete(id)
+    return true
+  }
+
+  /**
+   * Withdraw every registration of an installation, which stays listed. One whose withdrawal fails stays, shown as
+   * failed, and this throws: removing it again retries.
+   */
+  private async release(id: string, install: LiveInstall): Promise<void> {
     const { failed } = await install.mounts.release()
     if (failed.length > 0) {
       // The installation stays, with what is still live shown as failed: removing it again retries.
@@ -1046,8 +1505,6 @@ export class Ledger {
       this.refreshRecord(install)
       throw new HarnessError('runtime-failed', `${id}: ${failed.map(({ mount }) => `${mount.componentId}: ${install.outcomes.get(mount.componentId)?.message ?? ''}`).join('; ')}`, { suggestion: 'Remove it again to retry.' })
     }
-    this.live.delete(id)
-    return true
   }
 
   // ---------------------------------------------------------------------------
@@ -1059,9 +1516,19 @@ export class Ledger {
     for (const install of this.live.values()) {
       const prior = install.outcomes.get(componentId)
       if (prior === undefined) continue
-      const next = 'clear' in observation
-        ? withObservations(prior, (prior.observations ?? []).filter(item => item.signal !== observation.clear))
-        : withObservations(prior, [...prior.observations ?? [], { ...observation, ...(observation.detail !== undefined ? { detail: redactSecrets(observation.detail) } : {}) }])
+      // A server bound to its app and started anyway is read strictly (`repeated.ts`).
+      const strict = install.record.startAnyway?.includes(componentId) === true
+      let next: ComponentOutcome
+      if ('clear' in observation) {
+        next = withObservations(prior, (prior.observations ?? []).filter(item => item.signal !== observation.clear), strict)
+      } else {
+        const recorded = { ...observation, ...(observation.detail !== undefined ? { detail: redactSecrets(observation.detail) } : {}) }
+        // A tool failing the same way as last time is recorded as such; one that answers withdraws that (`repeated.ts`).
+        const previous = (prior.observations ?? []).findLast(item => item.signal === recorded.signal)
+        const repeat = repeatOf(recorded, previous)
+        const kept = (prior.observations ?? []).filter(item => item.signal !== repeat.clear)
+        next = withObservations(prior, [...kept, recorded, ...(repeat.add !== undefined ? [repeat.add] : [])], strict)
+      }
       install.outcomes.set(componentId, next)
       this.refreshRecord(install)
       this.persistSoon()
@@ -1100,8 +1567,14 @@ export class Ledger {
     receiptId: string,
   ): InstalledPluginRecord {
     const produced = new Set(plugin.components.map(component => component.id))
+    const followed = this.followed(plugin, existing)
+    // Computed again only when its files changed: every row that starts applies every plugin again.
+    const identity = plugin.manifest['scope'] === 'user'
+      ? undefined
+      : existing?.record.identity !== undefined && existing.record.fingerprint?.digest === plan.fingerprint.digest ? existing.record.identity : identityOf(plugin, followed.harnessInstall?.key)
     // Switched off stays off by component id, for the parts the plugin still has.
     const disabled = (existing?.record.disabled ?? []).filter(id => produced.has(id))
+    const startAnyway = (existing?.record.startAnyway ?? []).filter(id => produced.has(id))
     const components: InstalledComponentRecord[] = plugin.components.map(component => ({
       kind: component.kind,
       name: component.kind === 'command'
@@ -1130,8 +1603,10 @@ export class Ledger {
       outcomes: [...outcomes.values()],
       receipts: [...(existing?.record.receipts ?? []), receiptId],
       ...(disabled.length > 0 ? { disabled } : {}),
-      ...this.followed(plugin, existing),
+      ...(startAnyway.length > 0 ? { startAnyway } : {}),
+      ...followed,
       ...rederivedOf(existing?.record, produced),
+      ...(identity !== undefined ? { identity } : {}),
     }
   }
 
@@ -1174,7 +1649,7 @@ export class Ledger {
   allCommandNames(excludePluginId?: string): Set<string> {
     const names = new Set<string>()
     for (const [id, install] of this.live) {
-      if (id === excludePluginId) continue
+      if (id === excludePluginId || this.replacing.has(id)) continue
       for (const component of install.record.components) if (component.kind === 'command') names.add(component.name)
     }
     return names
@@ -1184,21 +1659,46 @@ export class Ledger {
     if (this.disposed) throw new HarnessError('internal', 'Harness Forge service is disposed')
   }
 
+  /**
+   * Write what is pending, for the last time, and nothing after: stopping tears the installs down, which empties
+   * {@link live}, and a later write would leave a ledger without any plugin.
+   */
+  async seal(): Promise<void> {
+    try {
+      if (this.persistTimer !== undefined) await retryFile(() => this.writeLedger(), LAST_WRITE_MS)
+    } catch (error: unknown) {
+      this.faultOf(new Error(`the ledger could not be written as Harness Forge stopped (${messageOf(error)}); it stays as it was last written`))
+    } finally {
+      this.sealed = true
+      clearTimeout(this.persistTimer)
+      this.persistTimer = undefined
+    }
+  }
+
   private persistSoon(): void {
-    if (this.persistTimer !== undefined) return
+    if (this.sealed || this.persistTimer !== undefined) return
     this.persistTimer = setTimeout(() => {
       this.persistTimer = undefined
-      this.persist()
-    }, PERSIST_DELAY_MS)
+      // Nobody awaits this write: a throw here would end the DSH process. The next change writes the ledger again.
+      try {
+        this.persist()
+      } catch (error: unknown) {
+        this.faultOf(new Error(`the ledger could not be written (${messageOf(error)}); it is written again at the next change`))
+      }
+    }, Math.min(PERSIST_DELAY_MS * 2 ** this.persistFailures, PERSIST_RETRY_MAX_MS))
     this.persistTimer.unref?.()
   }
 
-  /** Write the ledger, or try again shortly when the write fails transiently. */
+  /** Write the ledger; a write that fails transiently is tried again, with growing pauses, and said once it keeps failing. */
   persist(): void {
+    if (this.sealed) return
     try {
       this.writeLedger()
+      this.persistFailures = 0
     } catch (error: unknown) {
       if (!isTransient(error)) throw error
+      this.persistFailures += 1
+      if (this.persistFailures === PERSIST_FAILURES_SAID) this.faultOf(new Error(`the ledger could not be written (${messageOf(error)}); it is tried again until it can be`))
       this.persistSoon()
     }
   }
@@ -1225,16 +1725,50 @@ function rederivedOf(previous: InstalledPluginRecord | undefined, produced: Read
   return previous.rederived !== undefined ? { rederived: previous.rederived } : {}
 }
 
+/**
+ * Move what a ledger recorded about parts under the ids an earlier Harness Forge gave them to their ids now (`formerIds`
+ * of the fresh read): the person's switches (`disabled`, `startAnyway`), the outcomes and mounts, so a part that was off
+ * stays off and one that was verified is not forgotten at the first start after an upgrade. A part already recorded
+ * under its new id keeps that record.
+ */
+function rekey(install: LiveInstall, formerIds: Readonly<Record<string, string>>): void {
+  const now = (id: string): string => formerIds[id] ?? id
+  const ids = (list: readonly string[] | undefined): string[] | undefined => list === undefined ? undefined : [...new Set(list.map(now))]
+  const record = install.record
+  const renamed = (list: readonly string[] | undefined): boolean => list?.some(id => formerIds[id] !== undefined) === true
+  // What is recorded under an id it has now comes first, so it wins over a former id's record.
+  const moved = (outcomes: readonly ComponentOutcome[]): ComponentOutcome[] => {
+    const own = outcomes.filter(outcome => formerIds[outcome.componentId] === undefined)
+    const former = outcomes.filter(outcome => formerIds[outcome.componentId] !== undefined).map(outcome => ({ ...outcome, componentId: now(outcome.componentId) }))
+    const seen = new Set<string>()
+    return [...own, ...former].filter(outcome => !seen.has(outcome.componentId) && seen.add(outcome.componentId))
+  }
+  const recorded = new Set([...(record.outcomes ?? []).map(outcome => outcome.componentId), ...install.outcomes.keys()])
+  if (!renamed(record.disabled) && !renamed(record.startAnyway) && !renamed([...recorded]) && !(record.mounts ?? []).some(mount => mount.componentId !== undefined && formerIds[mount.componentId] !== undefined)) return
+  const disabled = ids(record.disabled)
+  const startAnyway = ids(record.startAnyway)
+  install.record = {
+    ...record,
+    ...(disabled !== undefined ? { disabled } : {}),
+    ...(startAnyway !== undefined ? { startAnyway } : {}),
+    ...(record.outcomes !== undefined ? { outcomes: moved(record.outcomes) } : {}),
+    ...(record.mounts !== undefined ? { mounts: record.mounts.map(mount => mount.componentId !== undefined && formerIds[mount.componentId] !== undefined ? { ...mount, componentId: now(mount.componentId) } : mount) } : {}),
+  }
+  const live = moved([...install.outcomes.values()])
+  install.outcomes.clear()
+  for (const outcome of live) install.outcomes.set(outcome.componentId, outcome)
+}
+
 function samePath(a: string, b: string): boolean {
   return process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b)
 }
 
 /**
  * Attach observations to an outcome: the newest per signal, bounded. A
- * component with any currently failing signal is `failed`; one whose every
- * observed signal succeeded is `verified`. Mount alone stays `mounted`.
+ * component with any currently failing signal that counts (`countsAsFailure`: not a tool's single failed call, unless
+ * `strict`) is `failed`; otherwise it ran here and is `verified`. Mount alone stays `mounted`.
  */
-function withObservations(outcome: ComponentOutcome, observations: readonly Observation[]): ComponentOutcome {
+function withObservations(outcome: ComponentOutcome, observations: readonly Observation[], strict = false): ComponentOutcome {
   const latest = new Map<string, Observation>()
   for (const observation of observations) {
     latest.delete(observation.signal)
@@ -1251,7 +1785,7 @@ function withObservations(outcome: ComponentOutcome, observations: readonly Obse
   return {
     ...outcome,
     observations: kept,
-    status: kept.some(observation => !observation.ok) ? 'failed' : 'verified',
+    status: kept.some(observation => countsAsFailure(observation, strict)) ? 'failed' : 'verified',
     evidence: 'runtime',
   }
 }
@@ -1279,8 +1813,11 @@ export function mountsFor(plugin: ForeignPlugin, outcomes: ReadonlyMap<string, C
     if (component === undefined) continue
     if (component.kind !== 'mcp' && component.kind !== 'hooks' && component.kind !== 'agent' && component.kind !== 'code') continue
     if (outcome.status === 'skipped' || outcome.status === 'inactive') continue
-    // A run-time failure is in the failing observations; `message` then only names the mount.
-    const failing = (outcome.observations ?? []).filter(observation => !observation.ok).map(observation => (observation.detail !== undefined ? `${observation.signal}: ${observation.detail}` : observation.signal))
+    // A run-time failure is in the failing observations; `message` then only names the mount. A tool's single failed
+    // call is not what went wrong, unless it is what failed the part (a server started anyway, read strictly).
+    const failed = (outcome.observations ?? []).filter(observation => !observation.ok)
+    const counted = failed.filter(observation => countsAsFailure(observation))
+    const failing = (counted.length > 0 ? counted : failed).map(observation => (observation.detail !== undefined ? `${observation.signal}: ${observation.detail}` : observation.signal))
     const error = failing.length > 0 ? failing.join('; ') : outcome.message
     mounts.push({
       kind: component.kind === 'agent' ? 'agent' : component.kind === 'code' ? 'code' : component.kind === 'mcp' ? 'mcp' : 'hooks',
@@ -1292,4 +1829,82 @@ export function mountsFor(plugin: ForeignPlugin, outcomes: ReadonlyMap<string, C
     })
   }
   return mounts
+}
+
+/**
+ * A skill's or MCP server's key: kind, name and content (see core `partKey`, `partDigest`), and for a server the name
+ * DSH registers it under, as the MCP row computes it. A Claude Code plugin's server is `plugin_<plugin>_<server>`, the
+ * person's own keeps its name: skills, agents and hook matchers name its tools by it (`mcp__<server>__<tool>`), so two
+ * servers under two names are both kept, however alike they start.
+ */
+export function twinKey(plugin: ForeignPlugin, component: ForeignComponent): string {
+  const key = `${partKey(component)}=${partDigest(plugin, component)}`
+  return component.kind === 'mcp' ? `${key}@${mcpServerName(foreignServerName(plugin, component.name))}` : key
+}
+
+/**
+ * The name DSH registers each MCP server of a plugin (`source`, `name`; never the person's own settings) under, by
+ * part key, as the MCP row computes it: `plugin_<plugin>_<server>` for a Claude Code plugin's, the server's own name
+ * for another harness's. Copies from two harnesses register one server under two names, so its tools
+ * (`mcp__<server>__<tool>`) are named apart.
+ */
+export function dshServerNames(plugin: Pick<ForeignPlugin, 'source' | 'name'>, identity: Pick<PluginIdentity, 'parts'>): Record<string, string> {
+  return Object.fromEntries(identity.parts.filter(part => part.key.startsWith('mcp:')).map(part => [part.key, mcpServerName(foreignServerName(plugin, part.server ?? part.key.slice('mcp:'.length)))]))
+}
+
+/**
+ * The parts of `plugin` that are off after it takes over from `copies`: those every copy that has them had off. Parts
+ * are matched by what follows the plugin id in their component id (`<kind>:<name>`); a copy has a part when it has an
+ * outcome for it or switched it off.
+ */
+export function carriedSwitches(plugin: ForeignPlugin, copies: ReadonlyArray<{ readonly id: string; readonly record: Pick<InstalledPluginRecord, 'disabled' | 'outcomes'> }>): string[] {
+  const off: string[] = []
+  for (const component of plugin.components) {
+    const part = partSuffix(plugin.id, component.id)
+    if (part === undefined) continue
+    const having = copies.filter(({ id, record }) => [...(record.outcomes ?? []).map(outcome => outcome.componentId), ...record.disabled ?? []].some(other => partSuffix(id, other) === part))
+    if (having.length > 0 && having.every(({ id, record }) => (record.disabled ?? []).some(other => partSuffix(id, other) === part))) off.push(component.id)
+  }
+  return off
+}
+
+/** The servers of `plugin` started anyway after it takes over from `copies` (see `startAnyway`): those any copy started anyway, matched as {@link carriedSwitches} matches. */
+export function carriedStarts(plugin: ForeignPlugin, copies: ReadonlyArray<{ readonly id: string; readonly record: Pick<InstalledPluginRecord, 'startAnyway'> }>): string[] {
+  return plugin.components.flatMap((component) => {
+    const part = partSuffix(plugin.id, component.id)
+    return part !== undefined && copies.some(({ id, record }) => (record.startAnyway ?? []).some(other => partSuffix(id, other) === part)) ? [component.id] : []
+  })
+}
+
+/**
+ * The names the commands of `plugin` take over from `copies`, by component id: each one a copy registered (its
+ * outcome's message, as {@link Ledger.applyNow} keeps it across restarts), matched as {@link carriedSwitches} matches.
+ */
+export function carriedNames(plugin: ForeignPlugin, copies: ReadonlyArray<{ readonly id: string; readonly record: Pick<InstalledPluginRecord, 'outcomes'> }>): Map<string, string> {
+  const names = new Map<string, string>()
+  for (const component of plugin.components) {
+    const part = component.kind === 'command' ? partSuffix(plugin.id, component.id) : undefined
+    if (part === undefined) continue
+    for (const { id, record } of copies) {
+      const outcome = (record.outcomes ?? []).find(other => partSuffix(id, other.componentId) === part)
+      if ((outcome?.status === 'mounted' || outcome?.status === 'verified') && outcome.message !== undefined) {
+        names.set(component.id, outcome.message)
+        break
+      }
+    }
+  }
+  return names
+}
+
+/** What follows a plugin id in one of its component ids (`<kind>:<name>`), which copies of one plugin share. */
+function partSuffix(pluginId: string, componentId: string): string | undefined {
+  return componentId.startsWith(`${pluginId}:`) ? componentId.slice(pluginId.length + 1) : undefined
+}
+
+function removeQuietly(path: string): void {
+  try {
+    removePluginData(path)
+  } catch {
+    // A copy left over is a folder like any other; nothing runs from it.
+  }
 }

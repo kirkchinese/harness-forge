@@ -44,10 +44,12 @@ const planOf = (files: Record<string, string>) => {
   }
 }
 
-/** claude-hud's shape: its only code is the status line script, which DSH cannot show. */
+/** claude-hud's shape: its only code is its status line, which Harness Forge's status line row runs. */
 const hud = { '.claude-plugin/plugin.json': JSON.stringify({ name: 'claude-hud', license: 'MIT' }), 'install.mjs': "// points Claude Code's statusLine at the HUD in ~/.claude/settings.json\nexport {}\n" }
-/** claude-hud as it ships: its `hud` skill has a shell line DSH runs, and its status line is a gap. */
+/** claude-hud as it ships: its `hud` skill has a shell line DSH runs, and so is its status line. */
 const realHud = { ...hud, 'skills/hud/SKILL.md': '---\nname: hud\ndescription: HUD setup\n---\n\nNode: !`node --version`\n' }
+/** A plugin whose only code is a monitor, which DSH has no place for. */
+const watcher = { '.claude-plugin/plugin.json': JSON.stringify({ name: 'watch', license: 'MIT' }), 'monitors/monitors.json': JSON.stringify([{ name: 'tail', command: 'tail -f log' }]) }
 /** hookify: four hook events, four commands, an agent and a skill, all of which work in DSH. */
 const hookify = {
   '.claude-plugin/plugin.json': JSON.stringify({ name: 'hookify' }),
@@ -67,8 +69,14 @@ const tools = {
 const skills = { '.claude-plugin/plugin.json': JSON.stringify({ name: 'notes' }), 'skills/notes/SKILL.md': '---\nname: notes\ndescription: notes skill\n---\n\nTake notes.\n' }
 
 describe('the parts a confirmation says run code', () => {
-  it('lists claude-hud\'s status line script as a gap that runs nothing in DSH', () => {
-    expect(codeOf(hud)).toEqual([{ kind: 'ui', name: 'statusline', what: 'script', detail: 'install.mjs', runs: false, reasons: [{ code: 'no-equivalent-ui', detail: '' }] }])
+  it('lists claude-hud\'s status line script, which runs in DSH, and a monitor as a gap that runs nothing', () => {
+    expect(codeOf(hud)).toEqual([{ kind: 'ui', name: 'statusline', what: 'script', detail: 'install.mjs', runs: true }])
+    expect(codeOf(watcher)).toEqual([{ kind: 'ui', name: 'monitor-monitors', what: 'script', detail: 'monitors/monitors.json', runs: false, reasons: [{ code: 'no-equivalent-ui', detail: '' }] }])
+  })
+
+  it('lists an LSP server with the command it starts, which runs in DSH', () => {
+    const parts = codeOf({ '.claude-plugin/plugin.json': JSON.stringify({ name: 'ts', lspServers: { typescript: { command: 'typescript-language-server', args: ['--stdio'], extensionToLanguage: { '.ts': 'typescript' } } } }) })
+    expect(parts).toEqual([{ kind: 'other', name: 'lsp-server-typescript', what: 'script', detail: 'typescript-language-server --stdio', runs: true }])
   })
 
   it('lists hooks with their events, an MCP server with its command, and shell lines, which run in DSH', () => {
@@ -92,27 +100,35 @@ describe('the confirmation\'s code warning', () => {
   const texts = (lines: readonly NoticeLine[]): string[] => lines.map(line => line.text)
   const warned = (lines: readonly NoticeLine[]): string[] => lines.filter(line => line.runs).map(line => line.text)
 
-  it('says claude-hud\'s skill runs a shell line, in the warning colour, and its status line is a gap, in the normal colour', () => {
+  it('says claude-hud\'s skill runs a shell line and its status line runs, in the warning colour', () => {
     const plan = planOf(realHud)
     const lines = codeNotice(plan, en)
     expect(warned(lines)).toEqual([
-      'These parts run code with your permissions once installed: hud.',
+      'These parts run code with your permissions once installed: hud, statusline.',
       'hud (Skill) — shell lines node --version: runs in DSH once installed.',
+      'statusline (Interface) — script install.mjs: runs in DSH once installed.',
     ])
-    // The parts list above already gives the status line's reason: the warning does not repeat it.
-    expect(texts(lines)).toContain('statusline (Interface) — script install.mjs: a gap, runs nothing in DSH.')
+    // Nothing is left for an adapter.
+    expect(texts(lines)).not.toContain(english.confirmCodeAdapter)
+    expect(lines.at(-1)).toEqual({ text: english.confirmTrust, runs: false })
+    expect(texts(codeNotice(plan, zh))[0]).toBe('这些部分安装后会以你的权限运行代码：hud、statusline。')
+  })
+
+  it('gives a gap\'s reason in the normal colour, and once when the parts list shows it', () => {
+    const plan = planOf(watcher)
+    const lines = codeNotice(plan, en)
+    // The parts list above already gives the monitor's reason: the warning does not repeat it.
+    expect(texts(lines)).toContain('monitor-monitors (Interface) — script monitors/monitors.json: runs nothing in DSH yet.')
     expect(texts(lines).join('\n')).not.toContain('an adapter has to draw it')
-    // The status line is a gap an adapter can fill.
+    // The monitor is a gap an adapter can fill.
     expect(texts(lines)).toContain(english.confirmCodeAdapter)
     expect(lines.find(line => line.text === english.confirmCodeAdapter)?.runs).toBe(false)
-    expect(lines.at(-1)).toEqual({ text: english.confirmTrust, runs: false })
-    expect(texts(codeNotice(plan, zh))[0]).toBe('这些部分安装后会以你的权限运行代码：hud。')
   })
 
   it('gives the reason when no parts list shows it', () => {
-    const lines = codeNotice({ codeParts: codeOf(hud), adaptable: true }, en)
-    expect(texts(lines)).toContain('statusline (Interface) — script install.mjs: a gap, runs nothing in DSH. DSH has no place to show this; an adapter has to draw it.')
-    expect(texts(lines)[0]).toBe('Nothing in this plugin runs code in DSH until you build an adapter for statusline.')
+    const lines = codeNotice({ codeParts: codeOf(watcher), adaptable: true }, en)
+    expect(texts(lines)).toContain('monitor-monitors (Interface) — script monitors/monitors.json: runs nothing in DSH yet. DSH has no place to show this; an adapter has to draw it.')
+    expect(texts(lines)[0]).toBe('Nothing in this plugin runs code in DSH until you build an adapter for monitor-monitors.')
     expect(warned(lines)).toEqual([])
   })
 
@@ -126,7 +142,7 @@ describe('the confirmation\'s code warning', () => {
       'hooks (Hooks) — hooks on PostToolUse, PreToolUse, Stop, UserPromptSubmit: runs in DSH once installed.',
     ])
     expect(texts(lines)).not.toContain(english.confirmCodeAdapter)
-    expect(texts(lines).join('\n')).not.toContain('a gap')
+    expect(texts(lines).join('\n')).not.toContain('runs nothing')
     expect(lines.at(-1)).toEqual({ text: english.confirmTrust, runs: false })
   })
 

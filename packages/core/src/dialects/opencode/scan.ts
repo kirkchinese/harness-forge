@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { openCodeConfigFiles, openCodeInventory, pluginEntryOf, type OpenCodeLocation, type OpenCodePluginEntry } from './inventory.js'
 import type { PluginIdProblem } from './plugin-id.js'
 import type { UserEnablement } from '../types.js'
+import { openCodeUserComponents, openCodeUserPlaces } from './user-assets.js'
 import { childId, kebabCase, pluginId, uniqueName } from '../../naming.js'
 import { layoutContract } from '../layout-contract.js'
 import { fingerprintPlugin } from '../../fingerprint.js'
@@ -127,6 +128,7 @@ export function scanOpenCodeProject(root: string, options: { readonly name?: str
   const usedSkillNames = new Set<string>()
   const usedCommandNames = new Set<string>()
   const usedCodeNames = new Set<string>()
+  const formerIds: Record<string, string> = {}
 
   // Skills: OpenCode discovers `.opencode/skills`, plus Claude/Agents roots.
   for (const skillsRoot of [
@@ -141,7 +143,7 @@ export function scanOpenCodeProject(root: string, options: { readonly name?: str
       if (asset === undefined) continue
       const parsed = parseSkillFrontmatter(asset.data, child)
       if (parsed.frontmatter.description.length === 0) continue
-      const skillName = uniqueName(parsed.frontmatter.name, usedSkillNames, `${id}:${bodyPath}`)
+      const skillName = nameIn(formerIds, id, 'skill', parsed.frontmatter.name, usedSkillNames, `${id}:${toPosix(bodyPath.slice(root.length + 1))}`, `${id}:${bodyPath}`)
       usedSkillNames.add(skillName)
       const component: SkillComponent = {
         id: childId(id, 'skill', skillName),
@@ -167,7 +169,7 @@ export function scanOpenCodeProject(root: string, options: { readonly name?: str
       const asset = readMarkdownAsset(file)
       if (asset === undefined) continue
       const rawName = typeof asset.data['name'] === 'string' ? asset.data['name'] : stem(file)
-      const commandName = uniqueName(rawName, usedCommandNames, `${id}:${file}`)
+      const commandName = nameIn(formerIds, id, 'command', rawName, usedCommandNames, `${id}:${toPosix(file.slice(root.length + 1))}`, `${id}:${file}`)
       usedCommandNames.add(commandName)
       const component: CommandComponent = {
         id: childId(id, 'command', commandName),
@@ -228,7 +230,7 @@ export function scanOpenCodeProject(root: string, options: { readonly name?: str
     }
     const entryPath = entry.kind === 'file' ? entry.path : entry.kind === 'package' ? entry.entryPath : undefined
     if (entryPath !== undefined && isInside(root, entryPath)) {
-      components.push(codeComponent(id, root, entry.kind === 'package' ? entry.root : entryPath, entryPath, usedCodeNames))
+      components.push(codeComponent(id, root, entry.kind === 'package' ? entry.root : entryPath, entryPath, usedCodeNames, formerIds))
     } else if (entry.kind !== 'file' && entry.spec !== undefined) {
       const local = entry.kind === 'package' && isInside(root, entry.root)
       components.push({
@@ -251,7 +253,7 @@ export function scanOpenCodeProject(root: string, options: { readonly name?: str
   const isCodePackage = bare || Object.keys(declared).some(name => name === '@opencode-ai/plugin' || name === '@opencode/plugin')
   if (isCodePackage && !components.some(component => component.kind === 'code')) {
     const entryPath = pluginEntryOf(root)
-    if (entryPath !== undefined && isInside(root, entryPath)) components.push(codeComponent(id, root, entryPath, entryPath, usedCodeNames))
+    if (entryPath !== undefined && isInside(root, entryPath)) components.push(codeComponent(id, root, entryPath, entryPath, usedCodeNames, formerIds))
   }
 
   const problems = components.length === 0 ? ['no OpenCode components found'] : []
@@ -276,13 +278,27 @@ export function scanOpenCodeProject(root: string, options: { readonly name?: str
       ...problems.map(message => ({ code: 'opencode-empty', message })),
     ],
     manifest: config,
+    ...(Object.keys(formerIds).length > 0 ? { formerIds } : {}),
   }
   return { plugin: { ...plugin, fingerprint: fingerprintPlugin(plugin) }, warnings }
 }
 
+/**
+ * A part's name among those `used`. Two parts of one name tell apart by a hash of where each lies, and that is its path
+ * inside the plugin (`inside`), so the name does not change with where the plugin's folder is (a prepared copy, an
+ * installed one, a moved one). Harness Forge 0.6 hashed the absolute path (`absolute`); when that gave another name,
+ * `formerIds` records the id it made, so a ledger written then still finds the part (`ForeignPlugin.formerIds`).
+ */
+function nameIn(formerIds: Record<string, string>, id: string, kind: string, base: string, used: ReadonlySet<string>, inside: string, absolute: string): string {
+  const name = uniqueName(base, used, inside)
+  const former = uniqueName(base, used, absolute)
+  if (former !== name) formerIds[childId(id, kind, former)] = childId(id, kind, name)
+  return name
+}
+
 /** A code component OpenCode runs: `named` gives its name (a package directory, or the file itself). */
-function codeComponent(id: string, root: string, named: string, entryPath: string, used: Set<string>): CodeComponent {
-  const name = uniqueName(stem(named), used, entryPath)
+function codeComponent(id: string, root: string, named: string, entryPath: string, used: Set<string>, formerIds: Record<string, string>): CodeComponent {
+  const name = nameIn(formerIds, id, 'code', stem(named), used, toPosix(entryPath.slice(root.length + 1)), entryPath)
   used.add(name)
   return { id: childId(id, 'code', name), kind: 'code', name, runtime: 'opencode-plugin', entryPath, path: toPosix(entryPath.slice(root.length + 1)) }
 }
@@ -335,29 +351,35 @@ function userPluginFiles(home: string): { files: Array<OpenCodePluginEntry & { k
  */
 export function openCodeUserEnablement(home: string): UserEnablement {
   const { files } = userPluginFiles(home)
-  if (files.length === 0 || files.some(file => file.enabled === true)) return { enabled: true }
+  // The person's settings are on whatever their plugin files are: those not surely run are left out instead.
+  if (files.length === 0 || files.some(file => file.enabled === true) || openCodeUserComponents(pluginId('opencode', 'user'), { ...openCodeUserPlaces(openCodeConfigDir(home)), home }).components.length > 0) return { enabled: true }
   for (const file of files) if ('unknownBecause' in file) return { enabledUnknown: file.unknownBecause }
   return { enabled: false }
 }
 
 /**
- * The plugin files a person keeps right in OpenCode's global plugins folder, as one plugin `opencode:user`
- * rooted at the config directory (where OpenCode installs their dependencies). Package directories and
- * configured packages are plugins of their own (`harnessPlugins`). When OpenCode surely runs some files, the others
- * (switched off, or not known to run) are left out, with why; else the plugin holds them all, and is off or not
- * known to run ({@link openCodeUserEnablement}).
- * @returns undefined when there is no such file.
+ * The person's own OpenCode assets as one plugin `opencode:user` rooted at the config directory (where OpenCode
+ * installs their dependencies): the plugin files right in its global plugins folder, and their settings
+ * (`user-assets.ts`). Package directories and configured packages are plugins of their own (`harnessPlugins`). When
+ * OpenCode surely runs some files, or there are settings, the files not surely run (switched off, or not known to run)
+ * are left out, with why; else the plugin holds them all, and is off or not known to run ({@link openCodeUserEnablement}).
+ * @returns undefined when there is neither such a file nor a setting.
  */
-export function scanOpenCodeUser(home: string): ForeignPlugin | undefined {
+export function scanOpenCodeUser(home: string, env: NodeJS.ProcessEnv = process.env): ForeignPlugin | undefined {
   const root = openCodeConfigDir(home)
   const id = pluginId('opencode', 'user')
   const used = new Set<string>()
   const { files, warnings } = userPluginFiles(home)
-  const running = files.some(file => file.enabled === true)
+  const settings = openCodeUserComponents(id, { ...openCodeUserPlaces(root, env), home })
+  const running = files.some(file => file.enabled === true) || settings.components.length > 0
   const kept = running ? files.filter(file => file.enabled === true) : files
-  const components: ForeignComponent[] = kept.map(file => codeComponent(id, root, file.path, file.path, used))
+  const formerIds: Record<string, string> = {}
+  const components: ForeignComponent[] = [...kept.map(file => codeComponent(id, root, file.path, file.path, used, formerIds)), ...settings.components]
   if (components.length === 0) return undefined
-  const manifest = { name: 'user', scope: 'user', description: 'OpenCode plugin files (~/.config/opencode/plugins)' }
+  // The MCP map is kept so that its changes change the fingerprint; plugin files alone read as before settings were.
+  const manifest = settings.components.length === 0
+    ? { name: 'user', scope: 'user', description: 'OpenCode plugin files (~/.config/opencode/plugins)' }
+    : { name: 'user', scope: 'user', description: 'OpenCode user assets (~/.config/opencode)', mcp: settings.mcp }
   const left = running ? files.filter(file => file.enabled !== true).map(leftOut) : []
   const plugin: ForeignPlugin = {
     id,
@@ -369,6 +391,7 @@ export function scanOpenCodeUser(home: string): ForeignPlugin | undefined {
     components,
     warnings: [...warnings, ...left].map(message => ({ code: 'opencode-plugin', message })),
     manifest,
+    ...(Object.keys(formerIds).length > 0 ? { formerIds } : {}),
   }
   return { ...plugin, fingerprint: fingerprintPlugin(plugin) }
 }

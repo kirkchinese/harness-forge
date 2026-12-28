@@ -15,6 +15,7 @@ import type { OpenCodeCommand } from './runtime/types.js'
 import { FORGE_SERVICE, type HarnessForge } from '../forge/service.js'
 import { OpenCodeRuntime } from './runtime.js'
 import { mounted, Parts, rowEffect } from '../forge/row.js'
+import { callFailure } from '../forge/repeated.js'
 
 export const name = 'harness-forge-opencode'
 export const inject = [FORGE_SERVICE]
@@ -38,9 +39,9 @@ export function startOpenCode(ctx: Context, forge: HarnessForge): Disposer {
 
   const parts = new Parts(ctx, forge, 'opencode')
   parts.add('runtime', () => opencode.install())
-  parts.add('tool evidence', () => onDsh(ctx, 'tools/post-execute', ((exec: { name: string }, result: { isError: boolean; error?: { message?: string } }, next: () => unknown) => {
+  parts.add('tool evidence', () => onDsh(ctx, 'tools/post-execute', ((exec: { name: string }, result: { isError: boolean; error?: { message?: string; info?: { code?: string } } }, next: () => unknown) => {
     const componentId = tools.get(exec.name)
-    if (componentId !== undefined) forge.observe(componentId, `tool:${exec.name}`, !result.isError, result.isError ? result.error?.message ?? 'tool call failed' : 'tool call returned')
+    if (componentId !== undefined) forge.observe(componentId, `tool:${exec.name}`, !result.isError, result.isError ? callFailure(result.error) : 'tool call returned')
     return next()
   }) as never, { owner: 'opencode' }))
   parts.add('shell.env', () => forge.watch('hooks', hooks => hooks.addShellEnv(exec => opencode.shellEnv(exec as never))))

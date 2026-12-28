@@ -17,8 +17,8 @@ export interface RawRun {
   readonly exitCode?: number
   readonly stdout: string
   readonly stderr: string
-  /** The handler could not produce a result. */
-  readonly failure?: { readonly kind: 'start' | 'timeout' | 'transport' | 'cancelled'; readonly message: string }
+  /** The handler could not produce a result; `output`: it answered, but not in the form its type requires. */
+  readonly failure?: { readonly kind: 'start' | 'timeout' | 'transport' | 'output' | 'cancelled'; readonly message: string }
   /** The process exited while a child still held its output (see {@link ../process}). */
   readonly suspectCapture?: boolean
 }
@@ -57,6 +57,9 @@ const UNIVERSAL: Readonly<Record<string, 'boolean' | 'string'>> = {
 /** Events whose stdout Claude Code reads as plain text context. */
 const PLAIN_CONTEXT = new Set(['UserPromptSubmit', 'UserPromptExpansion', 'SessionStart', 'PostModelSwitch', 'PreCompact'])
 
+/** The JSON output fields that make an `mcp_tool` answer more than a `reason` (see {@link answerCountsAsFailure}). */
+const OUTPUT_FIELDS = new Set([...Object.keys(UNIVERSAL), 'decision', 'hookSpecificOutput'].filter(field => field !== 'reason'))
+
 /** Decode a synchronous run. */
 export function decodeRun(event: string, dialect: HookDialect, run: RawRun): Decoded {
   if (run.failure !== undefined) {
@@ -83,6 +86,18 @@ export function decodeRun(event: string, dialect: HookDialect, run: RawRun): Dec
   if (checked.kind === 'json') return { json: checked.value, failed: true }
   const detail = firstLine(stderr) || firstLine(run.stdout)
   return { error: `Failed with non-blocking status code ${String(run.exitCode ?? 'none')}${detail.length > 0 ? `: ${detail}` : ''}`, failed: true }
+}
+
+/**
+ * Whether an `mcp_tool` answer that went through still counts as a failure of a hook whose failure blocks: with
+ * `"block"` set, "a non-empty answer also counts unless it's `{}` or JSON that sets a hook output field other than
+ * `reason`" (https://code.claude.com/docs/en/hooks.md, "Block the action when a hook fails"). Plain text, and JSON
+ * holding only `reason` or fields that are not output fields, count.
+ */
+export function answerCountsAsFailure(decoded: Decoded): boolean {
+  if (decoded.failed || decoded.block !== undefined) return false
+  if (decoded.json !== undefined) return Object.keys(decoded.json).length > 0 && !Object.keys(decoded.json).some(field => OUTPUT_FIELDS.has(field))
+  return decoded.plain !== undefined
 }
 
 /**
@@ -123,21 +138,21 @@ export function decodeAsyncRun(event: string, dialect: HookDialect, run: RawRun)
  * parse failure when it makes stdout hold several JSON values). Where the marker stands, the run is read as a
  * background run: its response is the first other JSON object line, and plain text is ignored.
  *
- * As in Claude Code, a hook that prints the marker has chosen to be async: its response cannot block. Harness Forge is
- * stricter in one place: the marker only counts when the hook exits 0 and is not `onFailure: "block"`, so a hook
- * that echoes text it does not control in front of its own verdict still blocks by exit 2 or by failing
- * (the caller checks this; see the broker engine).
- *
- * Harness Forge reads the output after the process exits, so the hook is not detached while it runs: what it takes
- * from Claude Code's behaviour is that the run cannot block and its response is delivered like an async hook's.
+ * As in Claude Code, a hook that prints the marker has chosen to be async: the broker moves it to the background as
+ * soon as the line is complete (`Handover` in `process.ts`), the event goes on without it, and nothing it does after
+ * can block, exit 2 included ("Async hooks can't block or control Claude's behavior", hooks.md). One exception, the
+ * broker engine's: a handler whose failure blocks (`onFailure: "block"`, or the Windows shell-form case without Git
+ * Bash) is not moved, since its configuration says a failure must block and the line is only its output; it is read
+ * after it exits, and the marker then counts only for a run that exits 0 (the rule of #19, which held for every
+ * marker before runs could move while they ran). See {@link markerTimeout} for the time a moved run gets.
  *
  * The response is the FIRST other JSON object line, as that comment says. A hook configured with `async: true` goes through
  * {@link decodeAsyncRun}, which takes the last object when every line is JSON; that older rule is left as it was, since
  * only the marker form has a source that names the order.
  *
  * @returns `response`, the first JSON object line after the marker that is not itself a marker (empty when there is
- *   none), or undefined when the first non-empty line is not a marker. `asyncTimeout` is checked for its type and not
- *   used: the hook keeps the timeout its handler has.
+ *   none), or undefined when the first non-empty line is not a marker. `asyncTimeout` is checked for its type here
+ *   and used by {@link markerTimeout}.
  */
 export function asyncMarkerRest(stdout: string): { readonly response: string } | undefined {
   const lines = stdout.split(/\r?\n/u)
@@ -151,13 +166,40 @@ export function asyncMarkerRest(stdout: string): { readonly response: string } |
   return { response: response ?? '' }
 }
 
+/** Whether a line is the `{"async": true}` marker; see {@link asyncMarkerRest}. */
 function isAsyncMarker(line: string): boolean {
-  if (!line.startsWith('{') || !line.endsWith('}')) return false
+  return markerOf(line) !== undefined
+}
+
+/** The marker's fields, or undefined when the line is not exactly the marker. */
+function markerOf(line: string): { readonly asyncTimeout?: number } | undefined {
+  if (!line.startsWith('{') || !line.endsWith('}')) return undefined
   const parsed = tryParse(line)
-  if (!parsed.ok || !isRecord(parsed.value) || parsed.value['async'] !== true) return false
+  if (!parsed.ok || !isRecord(parsed.value) || parsed.value['async'] !== true) return undefined
   const timeout = parsed.value['asyncTimeout']
-  return Object.keys(parsed.value).every(key => key === 'async' || key === 'asyncTimeout')
-    && (timeout === undefined || (typeof timeout === 'number' && Number.isFinite(timeout)))
+  if (!Object.keys(parsed.value).every(key => key === 'async' || key === 'asyncTimeout')) return undefined
+  if (timeout === undefined) return {}
+  return typeof timeout === 'number' && Number.isFinite(timeout) ? { asyncTimeout: timeout } : undefined
+}
+
+/**
+ * The time a run moved to the background by the marker gets from then on, or undefined when `line` is not the marker.
+ *
+ * `asyncTimeout`, in milliseconds, when it is positive: security-guidance prints 180000 for work it bounds at 120 s
+ * (`_PIP_TIMEOUT_SEC` in ensure_agent_sdk.py, linked above), so the field is the time the hook asks for, in ms. It is
+ * held to at most the larger of `ceilingMs` (Claude Code's default for a command hook, 600 s: hooks.md "Timeouts") and
+ * the handler's own timeout, so a hook cannot ask for unbounded time. Without it the run keeps the handler's own
+ * timeout. Either counts from the marker, not from the start. Claude Code documents no timeout for a hook configured
+ * `async: true` ("doesn't enforce `timeout` on it"); a marker run is not that hook, and an unbounded run held by the
+ * broker would only end with DSH, so Harness Forge keeps one.
+ * @param handlerMs - the handler's own timeout (its `timeout`, else the event's default).
+ */
+export function markerTimeout(line: string, handlerMs: number | undefined, ceilingMs: number): { readonly timeoutMs?: number } | undefined {
+  const marker = markerOf(line)
+  if (marker === undefined) return undefined
+  const asked = marker.asyncTimeout !== undefined && marker.asyncTimeout > 0 ? marker.asyncTimeout : undefined
+  if (asked === undefined) return handlerMs !== undefined ? { timeoutMs: handlerMs } : {}
+  return { timeoutMs: Math.min(asked, Math.max(ceilingMs, handlerMs ?? 0)) }
 }
 
 /** Whether plain stdout of a successful run becomes context on this event. */

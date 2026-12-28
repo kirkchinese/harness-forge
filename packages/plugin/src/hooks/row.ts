@@ -7,7 +7,7 @@
  * @module @kirkchinese/harness-forge/hooks
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { HarnessError, hookServerNeeds } from '@kirkchinese/harness-forge-core'
+import { appBinding, HarnessError, hookServerNeeds, type ForeignPlugin, type McpComponent } from '@kirkchinese/harness-forge-core'
 import { mountCodexInstructions, mountCodexNotify } from './codex-user.js'
 import { ownSettingsFile, scanOwnSettings } from '../forge/hook-dependency.js'
 import { onDsh } from '../dsh/host.js'
@@ -67,6 +67,7 @@ export function startHooks(ctx: Context, forge: HarnessForge): Disposer {
       shellEnvs.add(provider)
       return () => { shellEnvs.delete(provider) }
     },
+    transcriptPath: sessionId => broker.transcriptPath(sessionId),
   }
   const parts = new Parts(ctx, forge, 'hooks')
   parts.add('broker', () => broker.install())
@@ -84,12 +85,19 @@ export function startHooks(ctx: Context, forge: HarnessForge): Disposer {
       if (component.kind !== 'hooks') throw new HarnessError('component-failed', `action expects hooks: ${component.id}`)
       const table = component.configPath.length > 0 ? readHookTable(component.configPath) : parseHookTable(component.inline ?? {})
       const origin = component.metadata?.['origin'] === 'settings' ? 'settings' : 'plugin'
-      const settingsServers = new Map(hookServerNeeds(plugin, component, (component.mcpServers ?? []).length > 0 ? scanOwnSettings(plugin.source) : undefined)
-        .flatMap(need => need.provider === 'settings' ? [[need.server, ownSettingsFile(plugin.source)] as const] : []))
+      const settings = (component.mcpServers ?? []).length > 0 ? scanOwnSettings(plugin.source) : undefined
+      const needs = hookServerNeeds(plugin, component, settings)
+      const settingsServers = new Map(needs.flatMap(need => need.provider === 'settings' ? [[need.server, ownSettingsFile(plugin.source)] as const] : []))
+      const appServers = new Map(needs.flatMap((need) => {
+        const server = need.provider === 'settings' ? need.component : need.provider === 'plugin' ? ownServer(plugin, need.server) : undefined
+        const bound = server === undefined || server.notStarted !== undefined ? undefined : appBinding(server, process.env)
+        return bound === undefined ? [] : [[need.server, bound.variables.length > 0 ? `it needs ${bound.variables.join(', ')}` : `${bound.command ?? ''} is the app's own runtime`] as const]
+      }))
       const dispose = broker.add({
         ...hookSource(component.id, plugin, dataDir, table, origin, userConfig ?? forge.userConfigValues(plugin)),
         ...(scope.sessionId !== undefined ? { sessionId: scope.sessionId } : {}),
         ...(settingsServers.size > 0 ? { settingsServers } : {}),
+        ...(appServers.size > 0 ? { appServers } : {}),
       })
       return { outcome: mounted(component, 'L1b', [...table.keys()].join(',')), disposer: async () => { dispose() } }
     },
@@ -115,4 +123,10 @@ export function startHooks(ctx: Context, forge: HarnessForge): Disposer {
   }))
   parts.add('api', () => forge.provide('hooks', api))
   return () => parts.dispose()
+}
+
+/** A plugin's own server a hook names, by the name the plugin declared it under (`plugin:<plugin>:<server>` scoped). */
+function ownServer(plugin: ForeignPlugin, server: string): McpComponent | undefined {
+  const name = /^plugin:[^:]+:(.+)$/u.exec(server)?.[1] ?? server
+  return plugin.components.find((part): part is McpComponent => part.kind === 'mcp' && (part.declaredName ?? part.name) === name)
 }

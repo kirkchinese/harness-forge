@@ -20,11 +20,14 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type { HarnessForge, InstallReport } from '../forge/service.js'
 import { Workbench } from './workbench.js'
 import { plainJson } from '../shared/plain-json.js'
-import { waitingParts } from '../forge/projects.js'
-import type { RowApis } from '../forge/contract.js'
-import { forgeVerifyDeps, livePorts, verifyPort } from '../porting/verify-port.js'
+import type { CapabilityPort, RowApis } from '../forge/contract.js'
+import { forgeVerifyDeps, livePorts, verifyCapability, verifyPort } from '../porting/verify-port.js'
+import { providerRefusal } from '../capabilities/providers.js'
 import { stateOf } from '../porting/port-sessions.js'
 import { installChatImport, sessionImportStatus } from '../sessions/chat-import.js'
+import { installProvider, providerHost, providerStatus, removeProvider, runningDshVersion } from '../providers/install.js'
+import { problemWords } from '../providers/host-check.js'
+import { installable, type InstallableId } from '../providers/table.js'
 import { redactSecrets } from '../shared/secret-values.js'
 import { userConfigOptions } from '../shared/user-config.js'
 
@@ -37,7 +40,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     /** A stored session may already hold the one being imported; the browser offers to open it or import as new. */
     'harness-forge/session-maybe-imported': { readonly operation: string; readonly existingId: string }
     /** The source holds no plugin parts; `source` is what the person gave, for the browser to word in their language. */
-    'harness-forge/no-parts': { readonly operation: string; readonly source: string }
+    'harness-forge/no-parts': { readonly operation: string; readonly source: string; readonly plugin?: string }
     /** The source is a marketplace, not a plugin; `open` is what opens it as one, when an input names it. */
     'harness-forge/source-is-marketplace': { readonly operation: string; readonly source: string; readonly open?: string }
   }
@@ -109,6 +112,18 @@ export interface AdapterSurfaceSource {
   read(sessionId: string, request: Readonly<Record<string, unknown>>): unknown
 }
 
+/** A provider being installed or removed (`installCapability`, `removeCapability`). */
+interface ProviderChanging {
+  readonly provider: InstallableId
+  readonly doing: 'installing' | 'removing'
+}
+
+/**
+ * The one being installed or removed now, for a page opened (or reloaded) while it runs. Of the module, as the lock of
+ * `providers/install.ts` is: DSH may build this service anew while it applies the change.
+ */
+let changing: ProviderChanging | undefined
+
 /** The installation service as Remote methods. */
 export class HarnessRemoteService extends TypertRemoteService {
   private readonly forge: HarnessForge
@@ -140,7 +155,7 @@ export class HarnessRemoteService extends TypertRemoteService {
         const { limit, bytes } = error as { limit?: number; bytes?: number }
         throw new RemoteError('harness-forge/session-too-large', (error as Error).message, { operation, limit: limit ?? 0, ...(bytes !== undefined ? { size: bytes } : {}) }, { cause: error })
       }
-      if (error instanceof NoPartsError) throw new RemoteError('harness-forge/no-parts', error.message, { operation, source: error.at }, { cause: error })
+      if (error instanceof NoPartsError) throw new RemoteError('harness-forge/no-parts', error.message, { operation, source: error.at, ...(error.plugin !== undefined ? { plugin: error.plugin } : {}) }, { cause: error })
       if (error instanceof SourceIsMarketplaceError) throw new RemoteError('harness-forge/source-is-marketplace', error.message, { operation, source: error.at, ...(error.open !== undefined ? { open: error.open } : {}) }, { cause: error })
       if (code === 'session-maybe-imported') {
         throw new RemoteError('harness-forge/session-maybe-imported', (error as Error).message, { operation, existingId: String((error as { existingId?: unknown }).existingId) }, { cause: error })
@@ -165,7 +180,11 @@ export class HarnessRemoteService extends TypertRemoteService {
     return this.guard('overview', async () => {
       void this.forge.follow()
       const applying = this.forge.applying()
-      return { ...await this.workbench.overview(), home: homedir(), workspaces: await this.forge.projects.workspaces(), ...(applying !== undefined ? { applying } : {}) }
+      const dshVersion = runningDshVersion(this.forge.ctx)
+      return {
+        ...await this.workbench.overview(), home: homedir(), workspaces: await this.forge.projects.workspaces(), ...(applying !== undefined ? { applying } : {}),
+        ...(dshVersion !== undefined ? { dshVersion } : {}), ...(changing !== undefined ? { providerChanging: changing } : {}),
+      }
     })
   }
 
@@ -206,7 +225,7 @@ export class HarnessRemoteService extends TypertRemoteService {
 
   private trustOf(cwd: string): Record<string, unknown> {
     const state = this.forge.projects.trust.state(cwd)
-    return { ...state, waiting: waitingParts(cwd, state) }
+    return { ...state, waiting: this.forge.projects.waitingIn(cwd, state) }
   }
 
   discover(): Promise<unknown> {
@@ -291,6 +310,29 @@ export class HarnessRemoteService extends TypertRemoteService {
       const values = request['values']
       if (typeof values !== 'object' || values === null || Array.isArray(values)) throw new RemoteError('harness-forge/failed', 'values must be an object of option values', { operation: 'configurePlugin' })
       return await this.forge.configure(id, values as Record<string, unknown>)
+    })
+  }
+
+  /**
+   * Migrate a plugin found in several harnesses from the copy at `root` of `source` (one of an item's `origins`) from
+   * now on (`{ switched }`: a plugin migrated from another copy moved to this one, its switches, options, command names
+   * and data folder kept; `dataLeft`: a data folder no copy uses any more, `{ pluginId, source, path }`).
+   */
+  chooseOrigin(request: Record<string, unknown>): Promise<unknown> {
+    return this.guard('chooseOrigin', () => this.workbench.chooseOrigin(required(request, 'root', 'chooseOrigin'), dialectOf(request['source'])))
+  }
+
+  /**
+   * Merge a plugin migrated from several harnesses (an overview's `merges` offer) into `keep`: the copies in `remove`
+   * go, their options and switches carried over, their data folders kept (`{ merged: true }`; `dataLeft`: the folders
+   * no copy uses any more, `{ pluginId, source, path }`).
+   */
+  mergePlugins(request: Record<string, unknown>): Promise<unknown> {
+    return this.guard('mergePlugins', async () => {
+      const remove = request['remove']
+      if (!Array.isArray(remove) || remove.length === 0 || !remove.every(id => typeof id === 'string' && id.length > 0)) throw new RemoteError('harness-forge/failed', 'remove must list the ids of the copies to remove', { operation: 'mergePlugins' })
+      const dataLeft = await this.workbench.merge(required(request, 'keep', 'mergePlugins'), remove as string[])
+      return { merged: true, ...(dataLeft.length > 0 ? { dataLeft } : {}) }
     })
   }
 
@@ -409,6 +451,67 @@ export class HarnessRemoteService extends TypertRemoteService {
     return this.guard('installChatImport', () => installChatImport(this.forge.ctx))
   }
 
+  // --- capability providers -----------------------------------------------------
+
+  /**
+   * Install DeepSeek's experimental provider of a capability (`{ provider: 'cua-driver' | 'chrome-devtools', agreed:
+   * true, allTools? }`) through DSH's plugin manager; the browser shows what it can do and what the person agrees to,
+   * and sends `agreed` only after they confirm. Answers `{ application, status }`.
+   */
+  installCapability(request: Record<string, unknown>): Promise<unknown> {
+    return this.guard('installCapability', () => {
+      const provider = this.providerId(request, 'installCapability')
+      return this.whileChanging(provider, 'installing', () => installProvider(providerHost(this.forge.ctx, this.forge.dataRoot), provider, {
+        agreed: request['agreed'] === true,
+        ...typeof request['allTools'] === 'boolean' ? { allTools: request['allTools'] } : {},
+      }))
+    })
+  }
+
+  /** Remove an installed provider's bundle (`{ provider }`), and everything it brought. Answers `{ application, status }`. */
+  removeCapability(request: Record<string, unknown>): Promise<unknown> {
+    return this.guard('removeCapability', () => {
+      const provider = this.providerId(request, 'removeCapability')
+      return this.whileChanging(provider, 'removing', () => removeProvider(providerHost(this.forge.ctx, this.forge.dataRoot), provider))
+    })
+  }
+
+  /**
+   * Where a provider stands here (`{ provider }`): `state`, whether it runs, the DSH version it was written for, and
+   * `missing`, what this computer lacks, in one sentence (for an installed Cua Driver, its own `health_report`), with
+   * `missingWords`, the same in both languages when it is one Harness Forge says. `busy`: it is being installed or
+   * removed now; `bundle`: its name under DSH's Plugins.
+   */
+  providerStatus(request: Record<string, unknown>): Promise<unknown> {
+    return this.guard('providerStatus', async () => {
+      const id = this.providerId(request, 'providerStatus')
+      const status = await providerStatus(providerHost(this.forge.ctx, this.forge.dataRoot), id, { health: true })
+      const missingWords = status.missing !== undefined ? problemWords(status.missing) : undefined
+      return {
+        ...status, bundle: installable(id)!.bundle,
+        ...(missingWords !== undefined ? { missingWords } : {}), ...(changing?.provider === id ? { busy: changing.doing } : {}),
+      }
+    })
+  }
+
+  /** Run an installation or removal, saying meanwhile which provider it is for; a second one is refused by `install.ts`. */
+  private async whileChanging<T>(provider: InstallableId, doing: ProviderChanging['doing'], run: () => Promise<T>): Promise<T> {
+    const mine = changing === undefined
+    if (mine) changing = { provider, doing }
+    try {
+      return await run()
+    } finally {
+      if (mine) changing = undefined
+    }
+  }
+
+  private providerId(request: Record<string, unknown>, operation: string): InstallableId {
+    const id = required(request, 'provider', operation)
+    const provider = installable(id)
+    if (provider === undefined) throw new RemoteError('harness-forge/failed', `no installable provider "${id}"`, { operation })
+    return provider.id
+  }
+
   // --- mod surfaces -------------------------------------------------------------
 
   /**
@@ -525,14 +628,29 @@ export class HarnessRemoteService extends TypertRemoteService {
 
   /**
    * The task a port session starts with (the working protocol, then the part's brief), as Markdown, to preview or
-   * copy; `language` is the user's interface language, which the agent is told to talk in.
+   * copy; `language` is the user's interface language, which the agent is told to talk in. A part that needs a
+   * capability gets its capability's task, for every plugin that needs it (`{ markdown, capability }`); refused while a
+   * provider covers or offers the capability.
    */
   portBrief(request: Record<string, unknown>): Promise<unknown> {
-    return this.guard('portBrief', () => {
+    return this.guard('portBrief', async () => {
       const porter = this.row('porter', 'portBrief')
-      const { plugin, gaps } = this.workbench.findPlugin(required(request, 'pluginId', 'portBrief'))
-      return { markdown: porter.task(plugin, gaps, required(request, 'componentId', 'portBrief'), text(request, 'language') || undefined) }
+      const pluginId = required(request, 'pluginId', 'portBrief')
+      const componentId = required(request, 'componentId', 'portBrief')
+      const language = text(request, 'language') || undefined
+      const capability = await this.capabilityPort(pluginId, componentId, 'portBrief')
+      if (capability !== undefined) return { markdown: porter.capabilityTask(capability, language), capability: capability.capability }
+      const { plugin, gaps } = this.workbench.findPlugin(pluginId)
+      return { markdown: porter.task(plugin, gaps, componentId, language) }
     })
+  }
+
+  /** The capability a part is ported as, refused while a provider is there (reused instead of writing another). */
+  private async capabilityPort(pluginId: string, componentId: string, operation: string): Promise<CapabilityPort | undefined> {
+    const found = await this.workbench.capabilityPort(pluginId, componentId)
+    if (found === undefined) return undefined
+    if (found.provider !== undefined) throw new RemoteError('harness-forge/failed', providerRefusal(found.provider), { operation })
+    return found.port
   }
 
   /**
@@ -543,9 +661,16 @@ export class HarnessRemoteService extends TypertRemoteService {
     return this.guard('portSessions', async () => ({ ports: (await livePorts(this.forge)).map(record => ({ ...record, state: stateOf(record) })) }))
   }
 
-  /** What `harness_verify_port` answers for a part (`{ covered, checks, adapter? }`), recorded the same way. */
+  /**
+   * What `harness_verify_port` answers for a part (`{ covered, checks, adapter?, capability? }`), or for a capability
+   * (`{ capability }`), recorded the same way.
+   */
   verifyPort(request: Record<string, unknown>): Promise<unknown> {
-    return this.guard('verifyPort', () => verifyPort(forgeVerifyDeps(this.forge, this.workbench), required(request, 'pluginId', 'verifyPort'), required(request, 'componentId', 'verifyPort')))
+    return this.guard('verifyPort', () => {
+      const capability = text(request, 'capability')
+      const deps = forgeVerifyDeps(this.forge, this.workbench)
+      return capability.length > 0 ? verifyCapability(deps, capability) : verifyPort(deps, required(request, 'pluginId', 'verifyPort'), required(request, 'componentId', 'verifyPort'))
+    })
   }
 
   /**
@@ -560,7 +685,12 @@ export class HarnessRemoteService extends TypertRemoteService {
       const workspaceId = text(request, 'workspaceId')
       const cwd = text(request, 'cwd')
       const location = workspaceId.length > 0 ? { workspaceId } : cwd.length > 0 ? { cwd } : {}
-      const { sessionId } = await porter.port(plugin, gaps, required(request, 'componentId', 'portGap'), location, text(request, 'language') || undefined)
+      const componentId = required(request, 'componentId', 'portGap')
+      const language = text(request, 'language') || undefined
+      // A part that needs a capability starts its capability's port, once for every plugin that needs it.
+      const capability = await this.capabilityPort(plugin.id, componentId, 'portGap')
+      if (capability !== undefined) return { ...await porter.portCapability(capability, location, language), capability: capability.capability }
+      const { sessionId } = await porter.port(plugin, gaps, componentId, location, language)
       return { sessionId }
     })
   }
@@ -584,6 +714,8 @@ export const REMOTE_METHODS: ReadonlyArray<readonly [string, 'unary' | 'stream',
   ['setPartEnabled', 'unary', true],
   ['removePlugin', 'unary', true],
   ['keepPlugin', 'unary', true],
+  ['chooseOrigin', 'unary', true],
+  ['mergePlugins', 'unary', true],
   ['pluginData', 'unary', true],
   ['retryPart', 'unary', true],
   ['pluginConfig', 'unary', true],
@@ -603,6 +735,9 @@ export const REMOTE_METHODS: ReadonlyArray<readonly [string, 'unary' | 'stream',
   ['openImported', 'unary', true],
   ['sessionImport', 'unary', false],
   ['installChatImport', 'unary', false],
+  ['installCapability', 'unary', true],
+  ['removeCapability', 'unary', true],
+  ['providerStatus', 'unary', true],
   ['modSurfaces', 'stream', true],
   ['modAct', 'unary', true],
   ['modClose', 'unary', true],

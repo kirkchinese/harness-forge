@@ -33,14 +33,14 @@ function plugin(): ReturnType<typeof scanPlugin>['plugin'] {
 }
 
 describe('workbench overview', () => {
-  it('predicts each part before migration: a status line needs porting, the rest works', () => {
+  it('predicts each part before migration: a status line works through the status line row, as the rest does', () => {
     const item = itemOf(plugin(), undefined)
     expect(item.installed).toBe(false)
     const ui = item.parts.find(part => part.kind === 'ui')!
-    expect(ui).toMatchObject({ name: 'statusline', state: 'needs-port', reasons: [{ code: 'no-equivalent-ui' }] })
-    expect(ui.portGap).toBeDefined()
+    expect(ui).toMatchObject({ name: 'statusline', state: 'works', checked: false, reasons: [] })
+    expect(ui.portGap).toBeUndefined()
     expect(item.parts.find(part => part.kind === 'skill')).toMatchObject({ state: 'works', checked: false })
-    expect(item.counts['needs-port']).toBe(1)
+    expect(item.counts['needs-port']).toBe(0)
   })
 
   it('reports what happened after migration: verified, failed in some runs, failed in all, failed to set up', () => {
@@ -75,7 +75,7 @@ describe('workbench overview', () => {
     expect(item.checked).toBe(0)
   })
 
-  it('projects a configured plugin status line as one port, with coverage reflected in settings', async () => {
+  it('projects a configured plugin status line as one part, with coverage reflected in settings', async () => {
     const home = mkdtempSync(join(tmpdir(), 'hf-overview-owner-'))
     roots.push(home)
     const claude = join(home, '.claude')
@@ -96,10 +96,11 @@ describe('workbench overview', () => {
       } } as never)
       const adapters = vi.spyOn(workbench, 'enabledAdapters').mockResolvedValue([])
       const before = (await workbench.overview()).harnesses.find(harness => harness.source === 'claude-code')!
-      expect(before.counts['needs-port']).toBe(1)
-      expect(before.items.flatMap(item => item.parts).filter(part => part.portGap !== undefined)).toMatchObject([{ id: 'claude-code:hud:ui:statusline' }])
+      // The status line row runs it: nothing needs an adapter.
+      expect(before.counts['needs-port']).toBe(0)
+      expect(before.items.flatMap(item => item.parts).find(part => part.id === 'claude-code:hud:ui:statusline')).toMatchObject({ state: 'works' })
       expect(before.items.find(item => item.own)?.parts).toMatchObject([{ name: 'statusline-settings', state: 'provided', providedBy: { name: 'hud' } }])
-      expect(workbench.findPlugin('claude-code:hud').gaps.filter(gap => gap.kind === 'ui-surface')).toMatchObject([{ componentId: 'claude-code:hud:ui:statusline' }])
+      expect(workbench.findPlugin('claude-code:hud').gaps.filter(gap => gap.kind === 'ui-surface')).toEqual([])
       expect(workbench.findPlugin('claude-code:user').plugin.components).toEqual([])
       adapters.mockResolvedValue([{ name: 'dsh-adapter-hud-statusline', ports: [{ plugin: 'hud', component: 'statusline' }] }])
       const after = (await workbench.overview()).harnesses.find(harness => harness.source === 'claude-code')!
@@ -108,7 +109,7 @@ describe('workbench overview', () => {
       expect(after.items.flatMap(item => item.parts).filter(part => part.adapter !== undefined)).toHaveLength(1)
       settings(join(home, 'standalone.mjs'))
       const standalone = (await workbench.overview()).harnesses.find(harness => harness.source === 'claude-code')!
-      expect(standalone.items.find(item => item.own)?.parts).toMatchObject([{ name: 'statusline-settings', state: 'needs-port' }])
+      expect(standalone.items.find(item => item.own)?.parts).toMatchObject([{ name: 'statusline-settings', state: 'works' }])
     } finally { vi.unstubAllEnvs() }
   })
 

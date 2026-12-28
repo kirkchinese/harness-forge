@@ -38,7 +38,7 @@ afterEach(() => {
 
 describe('dialect registry', () => {
   it('registers the built-in dialects in detection order', () => {
-    expect(dialectIds()).toEqual(['claude-code', 'codex', 'opencode', 'agent-plugins', 'agent-skills', 'gemini-cli'])
+    expect(dialectIds()).toEqual(['claude-code', 'codex', 'opencode', 'agent-plugins', 'agent-skills', 'gemini-cli', 'cursor', 'copilot-cli', 'kimi-code'])
   })
 
   it('discovers a Gemini-only extension inside a listed folder', () => {

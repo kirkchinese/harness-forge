@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { scanPlugin } from '@kirkchinese/harness-forge-core'
 import { PortSessions, stateOf } from '../src/porting/port-sessions.js'
 import { portPrompt, VERIFY_TOOL } from '../src/porting/prompt.js'
-import { verifyPort, type PluginManagerLike, type VerifyDeps } from '../src/porting/verify-port.js'
+import { verifyCapability, verifyPort, type PluginManagerLike, type VerifyDeps } from '../src/porting/verify-port.js'
 import { HarnessRemoteService } from '../src/workbench/remote.js'
 import type { AdapterCoverage } from '../src/workbench/overview.js'
 
@@ -236,5 +236,55 @@ describe('the port Remote methods', () => {
     expect(await remote.verifyPort({ pluginId: plugin.id, componentId: component.id })).toMatchObject({ covered: true })
     expect(await remote.portSessions()).toEqual({ ports: [expect.objectContaining({ sessionId: 'alive', state: 'verified', adapter: 'dsh-adapter-claude-hud-statusline' })] })
     await expect(remote.verifyPort({ pluginId: plugin.id })).rejects.toMatchObject({ message: 'componentId is required' })
+  })
+})
+
+describe('harness_verify_port for a capability', () => {
+  const plugin = hud()
+  const component = plugin.components.find(item => item.kind === 'ui')!
+
+  /** An adapter package on disk declaring the capability, with a package.json the contract check reads. */
+  function provider(capability: string, manifest: Record<string, unknown> = {}): AdapterCoverage {
+    const dir = temp()
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `dsh-adapter-${capability}`, harnessForge: { provides: [capability] }, ...manifest }))
+    writeFileSync(join(dir, 'index.js'), 'export const name = "adapter"\n')
+    return { name: `dsh-adapter-${capability}`, ports: [], provides: [capability], dir }
+  }
+
+  function deps(adapters: readonly AdapterCoverage[], services: Record<string, unknown> = {}, tools: string[] = []): VerifyDeps {
+    return {
+      findPlugin: () => ({ plugin }),
+      adapters: () => adapters,
+      pluginManager: { listBundles: async () => adapters.map(adapter => ({ name: adapter.name, enabled: true, rows: [] })), listPlugins: async () => [] },
+      sessions: new PortSessions(join(temp(), 'state.json')),
+      capabilityOf: () => 'status-line',
+      contractHost: () => ({ service: name => services[name], tools }),
+    }
+  }
+
+  it('covers a capability once an enabled adapter declares it in provides and passes its contract, recorded as the capability\'s port', async () => {
+    const d = deps([provider('computer-use')], { computerUse: { providerName: 'xdotool' } })
+    const result = await verifyCapability(d, 'computer-use', 'creator')
+    expect(result).toMatchObject({ covered: true, capability: 'computer-use', adapter: 'dsh-adapter-computer-use', pluginId: 'capability', componentId: 'computer-use' })
+    expect(result.checks.map(check => [check.check, check.ok])).toEqual([['declared', true], ['enabled', true], ['loaded', true], ['contract', true], ['paths', true]])
+    expect(d.sessions.get('capability', 'computer-use')).toMatchObject({ capability: 'computer-use', sessionId: 'creator', verifiedAt: expect.any(String) })
+  })
+
+  it('fails the contract while DSH has no provider registered, and says what declares nothing', async () => {
+    const failing = await verifyCapability(deps([provider('computer-use')], { computerUse: {} }), 'computer-use')
+    expect(failing.covered).toBe(false)
+    expect(failing.checks.find(check => check.check === 'contract')).toMatchObject({ ok: false, detail: expect.stringContaining('ctx.computerUse.register') })
+    const none = await verifyCapability(deps([]), 'browser-control')
+    expect(none.checks).toMatchObject([{ check: 'declared', ok: false, detail: expect.stringContaining('"provides": ["browser-control"]') }])
+  })
+
+  it('verifies a part that needs a capability as that capability, unless a package\'s ports names the part', async () => {
+    const d = deps([provider('status-line', { cordis: { client: { platform: 'web' } } })])
+    const result = await verifyPort(d, plugin.id, component.id)
+    expect(result).toMatchObject({ covered: true, capability: 'status-line', pluginId: plugin.id, componentId: component.id, part: 'statusline' })
+    const ported: AdapterCoverage = { name: 'dsh-adapter-claude-hud-statusline', ports: [{ plugin: 'claude-hud', component: 'statusline' }] }
+    const old = await verifyPort({ ...d, adapters: () => [ported], pluginManager: { listBundles: async () => [{ name: ported.name, enabled: true, rows: [] }], listPlugins: async () => [] } }, plugin.id, component.id)
+    expect(old).toMatchObject({ covered: true, adapter: ported.name })
+    expect(old.capability).toBeUndefined()
   })
 })

@@ -19,6 +19,7 @@
  */
 import { HarnessError } from './contracts.js'
 import type { MarketplaceSource } from './marketplace.js'
+import type { SourceId } from './types.js'
 import { stripTrailing } from './text.js'
 
 /** A git repository, or one directory of it. */
@@ -73,15 +74,22 @@ export interface DefaultMarketplace {
   readonly id: string
   /** What the person would paste for it. */
   readonly input: string
-  readonly harness: 'claude-code' | 'codex'
+  readonly harness: SourceId
   /** Where its publisher documents it. */
   readonly docs: string
 }
 
 /**
  * Anthropic's official and community marketplaces and its two topic marketplaces
- * (https://code.claude.com/docs/en/plugins/anthropic-marketplaces), and OpenAI's
- * curated Codex plugins (https://developers.openai.com/codex/plugins/build).
+ * (https://code.claude.com/docs/en/plugins/anthropic-marketplaces), OpenAI's
+ * curated Codex plugins (https://developers.openai.com/codex/plugins/build),
+ * Cursor's official marketplace (https://github.com/cursor/plugins: "The root
+ * `.cursor-plugin/marketplace.json` lists all plugins"), and Copilot CLI's
+ * built-in `awesome-copilot` with `github/copilot-plugins`, its second built-in
+ * marketplace until it became one "that you register yourself" (cli-plugin-reference).
+ * `awesome-copilot` is read from its `marketplace` branch: on `main` a plugin folder
+ * holds only its `plugin.json`, its files "are materialized into plugins by CI"
+ * (CONTRIBUTING.md) and published to that branch (.github/workflows/publish.yml).
  */
 export const DEFAULT_MARKETPLACES: readonly DefaultMarketplace[] = [
   { id: 'claude-plugins-official', input: 'anthropics/claude-plugins-official', harness: 'claude-code', docs: 'https://code.claude.com/docs/en/plugins/anthropic-marketplaces' },
@@ -89,6 +97,9 @@ export const DEFAULT_MARKETPLACES: readonly DefaultMarketplace[] = [
   { id: 'anthropic-agent-skills', input: 'anthropics/skills', harness: 'claude-code', docs: 'https://code.claude.com/docs/en/plugins/anthropic-marketplaces' },
   { id: 'knowledge-work-plugins', input: 'anthropics/knowledge-work-plugins', harness: 'claude-code', docs: 'https://code.claude.com/docs/en/plugins/anthropic-marketplaces' },
   { id: 'openai-curated', input: 'openai/plugins', harness: 'codex', docs: 'https://developers.openai.com/codex/plugins/build' },
+  { id: 'cursor-plugins', input: 'cursor/plugins', harness: 'cursor', docs: 'https://github.com/cursor/plugins' },
+  { id: 'awesome-copilot', input: 'github/awesome-copilot#marketplace', harness: 'copilot-cli', docs: 'https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference#copilot-plugin-marketplace-alias-marketplaces-subcommands' },
+  { id: 'copilot-plugins', input: 'github/copilot-plugins', harness: 'copilot-cli', docs: 'https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference#copilot-plugin-marketplace-alias-marketplaces-subcommands' },
 ]
 
 const OWNER = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})'

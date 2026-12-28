@@ -24,16 +24,31 @@
  *   https://agent-plugins.org/client-implementers/mcp-runtime.
  * - OpenCode documents no plugin variables: a plugin is a module that receives
  *   `{ project, directory, worktree, … }` (https://opencode.ai/docs/plugins/).
+ * - Gemini CLI: https://geminicli.com/docs/extensions/reference/#variables.
+ * - Cursor: `${CURSOR_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_ROOT}` in a plugin server's `command`, `args`, `env` and `cwd`
+ *   (https://cursor.com/docs/reference/plugins#mcp-servers), and the config interpolation of `mcp.json`
+ *   (https://cursor.com/docs/mcp#config-interpolation): `${env:NAME}`, `${userHome}`, `${workspaceFolder}`,
+ *   `${workspaceFolderBasename}`, `${pathSeparator}` and `${/}`. What an unset `${env:NAME}` becomes is not
+ *   documented; it is empty text here, as in the editor Cursor is built on.
+ * - GitHub Copilot CLI: `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, with the `CLAUDE_PLUGIN_DATA` and `COPILOT_PLUGIN_DATA`
+ *   aliases, in a stdio server's `args`, `env` and `cwd`, and `PLUGIN_ROOT` and `PLUGIN_DATA` exported to it
+ *   (https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference#components); `$VAR`,
+ *   `${VAR}` and `${VAR:-default}` in `mcp-config.json`
+ *   (https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference#mcp-configjson).
+ * - Kimi Code expands no variable in MCP fields (https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html).
+ *   Its skills' `${KIMI_SKILL_DIR}` (https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html) is not
+ *   expanded: content renders with Claude Code's variables for every harness (`render.ts`).
  *
  * @module @kirkchinese/harness-forge
  */
-import { lstatSync, mkdirSync, opendirSync, type Dir } from 'node:fs'
-import { join, sep } from 'node:path'
+import { cpSync, existsSync, lstatSync, mkdirSync, opendirSync, readdirSync, renameSync, type Dir } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, join, sep } from 'node:path'
 import { codexHome } from '@kirkchinese/harness-forge-core'
 import { removeTree } from './remove-tree.js'
 
 /** The harnesses whose plugin environment differs. */
-export type EnvironmentDialect = 'claude-code' | 'codex' | 'agent-plugins' | 'opencode' | 'gemini-cli'
+export type EnvironmentDialect = 'claude-code' | 'codex' | 'agent-plugins' | 'opencode' | 'gemini-cli' | 'cursor' | 'copilot-cli' | 'kimi-code'
 
 /**
  * The kinds of plugin part with their own environment. `content` is a skill's,
@@ -52,6 +67,8 @@ export type PluginVariable =
   | 'PLUGIN_ROOT' | 'PLUGIN_DATA'
   | 'CODEX_HOME' | 'CODEX_MCP_NODE_PATH'
   | 'extensionPath' | 'workspacePath'
+  | 'CURSOR_PLUGIN_ROOT' | 'workspaceFolder' | 'workspaceFolderBasename' | 'userHome' | 'pathSeparator'
+  | 'COPILOT_PLUGIN_DATA'
 
 /** Where a part lives and runs: what the variables stand for. */
 export interface PartPlaces {
@@ -89,6 +106,13 @@ export const PLUGIN_VARIABLES: Readonly<Record<PluginVariable, VariableSpec>> = 
   PLUGIN_ROOT: { value: places => places.pluginRoot, directory: true },
   PLUGIN_DATA: { value: places => places.dataDir, directory: true, data: true },
   CODEX_HOME: { value: () => codexHome(), directory: true },
+  CURSOR_PLUGIN_ROOT: { value: places => places.pluginRoot, directory: true },
+  workspaceFolder: { value: places => places.projectDir, directory: true },
+  workspaceFolderBasename: { value: places => places.projectDir === undefined ? undefined : basename(places.projectDir), directory: false },
+  userHome: { value: () => homedir(), directory: true },
+  pathSeparator: { value: () => sep, directory: false },
+  COPILOT_PLUGIN_DATA: { value: places => places.dataDir, directory: true, data: true },
+
   // DSH runs on Node.js: the Node.js Codex would bundle is the one running DSH.
   CODEX_MCP_NODE_PATH: { value: () => process.execPath, directory: false },
 }
@@ -105,6 +129,8 @@ export interface PartContract {
   readonly environment?: true
   /** Whether `${/}` expands to this platform's path separator. */
   readonly pathSeparator?: true
+  /** Whether `${env:NAME}` reads the environment (the settings' `env` first), an unset one as empty text. */
+  readonly envPrefixed?: true
   /**
    * Fields whose text then expands `$NAME` and `${NAME}`, and `%NAME%` on Windows, from the environment with the
    * variables Gemini CLI treats as sensitive left out, an unset one as empty text (`gemini-environment.ts`).
@@ -112,6 +138,15 @@ export interface PartContract {
   readonly redactedEnvironmentIn?: readonly PartField[]
   /** Whether `env` entries that change how the program loads (`NODE_OPTIONS`, `LD_PRELOAD`, …) are dropped (`gemini-environment.ts`). */
   readonly dropsLoaderVariables?: true
+  /**
+   * Where a stdio server that sets no `cwd` runs: `workspace`, the project directory (`places.projectDir`: a
+   * project's own assets' project, otherwise the directory DSH runs in, the same for every session that shares the
+   * server) in the harnesses that start it in the session's directory; otherwise the plugin root, as Agent Plugins §9.1
+   * and §11.1 item 8 define it. A harness that documents neither keeps the plugin root and says so in its `source`.
+   * The directory DSH runs in is used only while Harness Forge trusts it, else the person's home folder, decided as
+   * the server starts (`defaultWorkingDirectory` in `mcp/mount.ts`).
+   */
+  readonly cwdDefault?: 'workspace'
   /** Variables set in the process environment of what the part starts, after its own configured `env`. */
   readonly exports: readonly PluginVariable[]
   /** `CLAUDE_PLUGIN_OPTION_<KEY>` is exported for each user-config option. */
@@ -147,8 +182,19 @@ const PORTABLE: readonly PluginVariable[] = ['PLUGIN_ROOT', 'PLUGIN_DATA']
  * neither, so a plugin written for it does not rely on them. They are exported only: fields resolve Claude Code's names.
  */
 const CLAUDE_EXPORTS: readonly PluginVariable[] = [...CLAUDE_PATHS, ...PORTABLE]
+/**
+ * `cwd` is not a Claude Code field; a server imported from another harness's settings may have one, read like `command`.
+ * Claude Code documents no working directory for a stdio server, only how one finds the project (`CLAUDE_PROJECT_DIR`).
+ * Claude Code 2.1.318 starts a plugin's server, and the person's own, in the directory it was started in (seen with
+ * `claude mcp list` and a server that writes down its directory).
+ */
+const CLAUDE_MCP_STDIO: PartContract = { fields: ['command', 'args', 'env', 'cwd'], resolves: CLAUDE_PATHS, environment: true, cwdDefault: 'workspace', exports: CLAUDE_EXPORTS, userConfig: ['command', 'args', 'env'], runs: true, source: CLAUDE_REFERENCE }
 const GEMINI_PATHS = ['extensionPath', 'workspacePath'] as const
 const GEMINI_VARIABLES = 'https://geminicli.com/docs/extensions/reference/#variables'
+const CURSOR_INTERPOLATION: readonly PluginVariable[] = ['workspaceFolder', 'workspaceFolderBasename', 'userHome', 'pathSeparator']
+const CURSOR_VARIABLES = 'https://cursor.com/docs/mcp#config-interpolation'
+const COPILOT_DATA: readonly PluginVariable[] = ['PLUGIN_ROOT', 'PLUGIN_DATA', 'CLAUDE_PLUGIN_DATA', 'COPILOT_PLUGIN_DATA']
+const COPILOT_VARIABLES = 'https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference#components'
 /** A kind of part Harness Forge does not run: nothing resolves and nothing is exported. */
 const NOT_RUN = { fields: [], resolves: [], exports: [], runs: false } as const
 
@@ -161,11 +207,11 @@ export const PLUGIN_ENVIRONMENT: Readonly<Record<EnvironmentDialect, Readonly<Pa
     'hook-command': { fields: ['command', 'args'], resolves: CLAUDE_PATHS, exports: CLAUDE_EXPORTS, options: true, userConfig: ['command', 'args'], runs: true, source: CLAUDE_REFERENCE },
     // Harness Forge has no monitors: they are listed as a part it does not run.
     monitor: { ...NOT_RUN, fields: ['command'], resolves: CLAUDE_PATHS, source: CLAUDE_REFERENCE },
-    // `cwd` is not a Claude Code field; a server imported from another harness's settings may have one, read like `command`.
-    'mcp-stdio': { fields: ['command', 'args', 'env', 'cwd'], resolves: CLAUDE_PATHS, environment: true, exports: CLAUDE_EXPORTS, userConfig: ['command', 'args', 'env'], runs: true, source: CLAUDE_REFERENCE },
+    'mcp-stdio': CLAUDE_MCP_STDIO,
     // `headersHelper` is not run (see the MCP row's gaps); it rejects `${user_config.*}` in Claude Code too.
     'mcp-remote': { fields: ['url', 'headers'], resolves: CLAUDE_PATHS, environment: true, exports: [], userConfig: ['url', 'headers'], runs: true, source: CLAUDE_REFERENCE },
-    lsp: { ...NOT_RUN, fields: ['command', 'args', 'env', 'workspaceFolder'], resolves: CLAUDE_PATHS, exports: CLAUDE_PATHS, source: CLAUDE_REFERENCE },
+    // The LSP row starts these; `${user_config.KEY}` is "substituted in … LSP server config" ("Reference a saved value").
+    lsp: { fields: ['command', 'args', 'env', 'workspaceFolder'], resolves: CLAUDE_PATHS, exports: CLAUDE_PATHS, userConfig: ['command', 'args', 'env', 'workspaceFolder'], runs: true, source: CLAUDE_REFERENCE },
     // The skills page adds `${CLAUDE_SKILL_DIR}` and `${CLAUDE_SESSION_ID}` (https://code.claude.com/docs/en/skills.md).
     // `${user_config.KEY}` is documented for skill and agent content, not for a command's.
     content: { fields: ['body'], resolves: [...CLAUDE_PATHS, 'CLAUDE_SKILL_DIR', 'CLAUDE_SESSION_ID'], exports: [], userConfig: ['body'], runs: true, source: CLAUDE_REFERENCE },
@@ -183,7 +229,10 @@ export const PLUGIN_ENVIRONMENT: Readonly<Record<EnvironmentDialect, Readonly<Pa
     // Codex gives a plugin's MCP servers `CODEX_HOME` and `CODEX_MCP_NODE_PATH`, which reach a server through its
     // `env_vars` (read here as `${NAME}`). It documents no plugin root or data variable for them; Harness Forge gives
     // them the names its plugin hooks get, so a `.mcp.json` shared with Claude Code keeps working.
-    'mcp-stdio': { fields: ['command', 'args', 'env', 'cwd'], resolves: CODEX_HOOK_EXPORTS, provides: ['CODEX_HOME', 'CODEX_MCP_NODE_PATH'], environment: true, exports: CODEX_HOOK_EXPORTS, runs: true, source: 'https://developers.openai.com/codex/config-reference' },
+    // A server without `cwd` runs in the session's directory: its launcher uses `fallback_cwd` "when the MCP server
+    // config omits `cwd`" (rmcp-client/src/stdio_server_launcher.rs), the session's `cwd` (core/src/session/mcp.rs,
+    // `mcp_runtime_context`); a relative `cwd` joins the plugin root (codex-mcp/src/plugin_config.rs).
+    'mcp-stdio': { fields: ['command', 'args', 'env', 'cwd'], resolves: CODEX_HOOK_EXPORTS, provides: ['CODEX_HOME', 'CODEX_MCP_NODE_PATH'], environment: true, cwdDefault: 'workspace', exports: CODEX_HOOK_EXPORTS, runs: true, source: 'https://developers.openai.com/codex/config-reference' },
     'mcp-remote': { fields: ['url', 'headers'], resolves: CODEX_HOOK_EXPORTS, environment: true, exports: [], runs: true, source: 'https://developers.openai.com/codex/config-reference' },
     // Codex's skills and custom prompts expand no plugin variable; a Claude Code style body keeps Claude Code's.
     content: { fields: ['body'], resolves: [...CLAUDE_PATHS, 'CLAUDE_SKILL_DIR', 'CLAUDE_SESSION_ID'], exports: [], runs: true, source: CLAUDE_REFERENCE },
@@ -204,11 +253,38 @@ export const PLUGIN_ENVIRONMENT: Readonly<Record<EnvironmentDialect, Readonly<Pa
   'gemini-cli': {
     // Then `env` reads the environment, sensitive variables redacted, and loader variables in it are dropped
     // (https://geminicli.com/docs/tools/mcp-server/#environment-variable-expansion); Gemini CLI's code reads `headers` the same way.
-    'mcp-stdio': { fields: ['command', 'args', 'env', 'cwd'], resolves: GEMINI_PATHS, pathSeparator: true, redactedEnvironmentIn: ['env'], dropsLoaderVariables: true, exports: [], runs: true, source: GEMINI_VARIABLES },
+    // Without `cwd` the server starts in Gemini CLI's own directory, the workspace: `mcp-client.ts` hands `cwd` to the
+    // transport as it is, and the extension reference's example sets `"cwd": "${extensionPath}"` to run elsewhere.
+    'mcp-stdio': { fields: ['command', 'args', 'env', 'cwd'], resolves: GEMINI_PATHS, pathSeparator: true, redactedEnvironmentIn: ['env'], dropsLoaderVariables: true, cwdDefault: 'workspace', exports: [], runs: true, source: GEMINI_VARIABLES },
     'mcp-remote': { fields: ['url', 'headers'], resolves: GEMINI_PATHS, pathSeparator: true, redactedEnvironmentIn: ['headers'], exports: [], runs: true, source: GEMINI_VARIABLES },
     'hook-command': { ...NOT_RUN, source: 'https://geminicli.com/docs/extensions/reference/#hooks' },
   },
+  cursor: {
+    'mcp-stdio': { fields: ['command', 'args', 'env', 'cwd'], resolves: ['CURSOR_PLUGIN_ROOT', 'CLAUDE_PLUGIN_ROOT', ...CURSOR_INTERPOLATION], pathSeparator: true, envPrefixed: true, exports: [], runs: true, source: 'https://cursor.com/docs/reference/plugins#mcp-servers' },
+    // The plugin root is documented for a stdio server's fields only; the interpolation for `url` and `headers` too.
+    'mcp-remote': { fields: ['url', 'headers'], resolves: CURSOR_INTERPOLATION, pathSeparator: true, envPrefixed: true, exports: [], runs: true, source: CURSOR_VARIABLES },
+    'hook-command': { ...NOT_RUN, source: 'https://cursor.com/docs/reference/plugins#hooks-format' },
+  },
+  'copilot-cli': {
+    // The environment is read as in `mcp-config.json`; a plugin's stdio fields also expand its root and data directory.
+    // `$VAR` without braces is not expanded: Harness Forge reads `$NAME` only the way Gemini CLI does.
+    'mcp-stdio': { fields: ['command', 'args', 'env', 'cwd'], resolves: COPILOT_DATA, environment: true, exports: PORTABLE, runs: true, source: COPILOT_VARIABLES },
+    // An Agent Plugins package's remote values "are passed through literally"; `mcp-config.json`'s are expanded, as here.
+    'mcp-remote': { fields: ['url', 'headers'], resolves: [], environment: true, exports: [], runs: true, source: 'https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference#mcp-configjson' },
+    'hook-command': { ...NOT_RUN, source: COPILOT_VARIABLES },
+  },
+  'kimi-code': {
+    'mcp-stdio': { fields: [], resolves: [], exports: [], runs: true, source: 'https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html#configuration' },
+    // Kimi Code's `bearerTokenEnvVar` is read as an `Authorization: Bearer ${NAME}` header (core `manifest.ts`), so a
+    // remote server's headers read the environment.
+    'mcp-remote': { fields: ['headers'], resolves: [], environment: true, exports: [], runs: true, source: 'https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html#authentication-and-oauth' },
+    // Plugin hooks get `KIMI_CODE_HOME` and `KIMI_PLUGIN_ROOT`; Harness Forge does not run them.
+    'hook-command': { ...NOT_RUN, source: 'https://www.kimi.com/code/docs/en/kimi-code-cli/customization/plugins.html#hooks-in-plugins' },
+  },
   opencode: {
+    // OpenCode documents no variable for a server; one written for Claude Code keeps Claude Code's. Its server runs in the
+    // workspace: `resolveCwd` is "the workspace directory" unless `cwd` is set (packages/core/src/mcp/stdio.ts).
+    'mcp-stdio': { ...CLAUDE_MCP_STDIO, source: 'https://opencode.ai/docs/mcp-servers/#local' },
     // A plugin module receives `{ project, directory, worktree, … }`, not variables.
     'opencode-plugin': { fields: [], resolves: [], exports: [], runs: true, source: 'https://opencode.ai/docs/plugins/' },
     // OpenCode's commands, agents and skills use Claude Code's syntax for their bodies where they share it.
@@ -220,7 +296,7 @@ export const PLUGIN_ENVIRONMENT: Readonly<Record<EnvironmentDialect, Readonly<Pa
 
 /** The environment a plugin of this source runs with: Agent Skills and a person's own assets use Claude Code's. */
 export function environmentDialect(source: string | undefined): EnvironmentDialect {
-  return source === 'codex' || source === 'agent-plugins' || source === 'opencode' || source === 'gemini-cli' ? source : 'claude-code'
+  return source === 'codex' || source === 'agent-plugins' || source === 'opencode' || source === 'gemini-cli' || source === 'cursor' || source === 'copilot-cli' || source === 'kimi-code' ? source : 'claude-code'
 }
 
 /** One part's contract; a kind its harness does not have runs with Claude Code's. */
@@ -302,6 +378,13 @@ export function expandField(text: string, contract: PartContract, places: PartPl
     const inner = text.slice(start + 2, close)
     if (inner === '/' && contract.pathSeparator === true) {
       out += text.slice(index, start) + sep
+      index = close + 1
+      continue
+    }
+    const prefixed = contract.envPrefixed === true ? /^env:([A-Za-z_][A-Za-z0-9_]*)$/u.exec(inner) : null
+    if (prefixed !== null) {
+      const name = prefixed[1] ?? ''
+      out += text.slice(index, start) + ([sources.settings?.[name], env[name]].find(value => value !== undefined) ?? '')
       index = close + 1
       continue
     }
@@ -472,4 +555,68 @@ export function pluginDataSize(dir: string, budgetMs = DATA_SIZE_MAX_MS): { read
  */
 export function removePluginData(dir: string): void {
   removeTree(dir, { maxRetries: 3 })
+}
+
+/**
+ * Give a plugin's data folder to the copy of it that takes over (`to`, which does not exist yet): renamed; across file
+ * systems copied, then the old one removed. Windows refuses to rename a folder a process still holds open: then it is
+ * copied and the old one stays. Nothing is thrown: what the caller cannot do anything about leaves the folder where it
+ * is.
+ * @returns `moved` (only `to` is left), `copied` (`to` is a copy, `from` stays), or `kept` (nothing changed).
+ */
+export function movePluginData(from: string, to: string): 'moved' | 'copied' | 'kept' {
+  if (!existsSync(from) || existsSync(to)) return 'kept'
+  let cause: string | undefined
+  try {
+    mkdirSync(dirname(to), { recursive: true })
+    renameSync(from, to)
+    return 'moved'
+  } catch (error: unknown) {
+    cause = (error as NodeJS.ErrnoException).code
+  }
+  try {
+    cpSync(from, to, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true })
+  } catch {
+    try { removeTree(to, { maxRetries: 3 }) } catch { /* a part copied stays: the caller says where the data is */ }
+    return existsSync(to) ? 'copied' : 'kept'
+  }
+  if (cause !== 'EXDEV') return 'copied'
+  try {
+    removePluginData(from)
+    return 'moved'
+  } catch {
+    return 'copied'
+  }
+}
+
+/** When a plugin's data folder was last written to: the newest modification time in it, its first 4096 entries read; undefined without one. */
+export function dataLastUsed(dir: string): number | undefined {
+  let newest: number
+  try {
+    newest = lstatSync(dir).mtimeMs
+  } catch {
+    return undefined
+  }
+  const pending = [dir]
+  let seen = 0
+  while (pending.length > 0 && seen < 4096) {
+    const folder = pending.pop()!
+    let entries
+    try {
+      entries = readdirSync(folder, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (++seen > 4096) break
+      const path = join(folder, entry.name)
+      try {
+        newest = Math.max(newest, lstatSync(path).mtimeMs)
+      } catch {
+        continue
+      }
+      if (entry.isDirectory()) pending.push(path)
+    }
+  }
+  return newest
 }

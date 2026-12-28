@@ -1,0 +1,82 @@
+{
+  "version": "26.1201.41126",
+  "name": "browser",
+  "hooks": {
+    "hooks": {
+      "Interrupt": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "node_repl",
+              "tool": "turn_ended",
+              "input": {
+                "hook_event_name": "${hook_event_name}",
+                "session_id": "${session_id}",
+                "turn_id": "${turn_id}"
+              }
+            }
+          ]
+        }
+      ],
+      "SubagentStop": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "node_repl",
+              "tool": "turn_ended",
+              "input": {
+                "hook_event_name": "${hook_event_name}",
+                "session_id": "${agent_id}",
+                "turn_id": "${turn_id}"
+              }
+            }
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "node_repl",
+              "tool": "turn_ended",
+              "input": {
+                "hook_event_name": "${hook_event_name}",
+                "session_id": "${session_id}",
+                "turn_id": "${turn_id}"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "description": "Browser / browser-use plugin",
+  "author": {
+    "name": "OpenAI"
+  },
+  "homepage": "https://example.invalid/openai-bundled/browser",
+  "repository": "https://example.invalid/openai-bundled/browser",
+  "license": "Proprietary",
+  "keywords": [
+    "browser",
+    "automation",
+    "chrome",
+    "iab",
+    "node-repl",
+    "browser-client"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Browser",
+    "shortDescription": "Control the in-app browser",
+    "category": "Engineering",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ]
+  }
+}

@@ -1,7 +1,7 @@
 {
   "name": "@kirkchinese/harness-forge",
-  "version": "0.6.5",
-  "description": "Use Claude Code, Codex and OpenCode plugins, settings and sessions in DSH",
+  "version": "0.7.0",
+  "description": "Use your plugins and settings from Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Copilot CLI and Kimi Code in DSH",
   "type": "module",
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",
@@ -84,6 +84,18 @@
     },
     "./workbench/locale/*.json": "./locale/workbench/*.json",
     "./workbench/icon": "./assets/icon.svg",
+    "./statusline": {
+      "types": "./lib/statusline/row.d.ts",
+      "default": "./lib/statusline/row.js"
+    },
+    "./statusline/locale/*.json": "./locale/statusline/*.json",
+    "./statusline/icon": "./assets/icon.svg",
+    "./lsp": {
+      "types": "./lib/lsp/row.d.ts",
+      "default": "./lib/lsp/row.js"
+    },
+    "./lsp/locale/*.json": "./locale/lsp/*.json",
+    "./lsp/icon": "./assets/icon.svg",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./assets/icon.svg",
     "./client": "./lib/client.js",
@@ -203,7 +215,11 @@
     "harness-forge",
     "claude-code",
     "codex",
-    "opencode"
+    "opencode",
+    "gemini-cli",
+    "cursor",
+    "copilot-cli",
+    "kimi-code"
   ],
   "homepage": "https://github.com/kirkchinese/harness-forge#readme",
   "bugs": {

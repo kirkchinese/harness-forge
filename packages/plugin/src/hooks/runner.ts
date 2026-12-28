@@ -15,10 +15,11 @@
  * @module @kirkchinese/harness-forge
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { undeclaredHandlerOptions } from '@kirkchinese/harness-forge-core'
+import { shellFormHandlerOptions, undeclaredHandlerOptions } from '@kirkchinese/harness-forge-core'
 import type { CommandHandler, HttpHandler, McpToolHandler, ModelHandler } from './config.js'
 import type { McpToolCall, McpToolVerdict } from '../forge/contract.js'
 import type { RawRun } from './output.js'
+import type { Handover } from './process.js'
 import type { ForeignShell } from './shell.js'
 import type { HookDialect } from './vocabulary.js'
 import { dshService } from '../dsh/host.js'
@@ -51,6 +52,8 @@ export interface HandlerRequest {
   /** Undefined runs without a timeout. */
   readonly timeoutMs?: number
   readonly signal: AbortSignal
+  /** For a command handler: how its run may move to the background on its first stdout line. */
+  readonly handover?: Handover
   /** The agent the event belongs to, for prompt and agent handlers. */
   readonly agent?: unknown
 }
@@ -103,12 +106,16 @@ export class HandlerRunner {
   async command(handler: CommandHandler, request: HandlerRequest): Promise<HandlerOutcome> {
     const { places } = request
     const stdin = `${JSON.stringify(request.payload)}${request.dialect === 'claude-code' ? '\n' : ''}`
-    const base = { cwd: places.cwd, stdin, ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}), signal: request.signal }
+    const base = { cwd: places.cwd, stdin, ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}), signal: request.signal, ...(request.handover !== undefined ? { handover: request.handover } : {}) }
     const command = process.platform === 'win32' && handler.commandWindows !== undefined ? handler.commandWindows : handler.command
-    // The scan reports the same handler (`HookComponent.blockedHandlers`); only it stops, the others of the file run.
+    // The scan reports the same handlers (`HookComponent.blockedHandlers`), checked in the same order through the same
+    // functions; only they stop, the others of the file run.
     const undeclared = places.declaredOptions === undefined ? [] : undeclaredHandlerOptions(handler, places.declaredOptions)
     if (undeclared.length > 0) {
       return { stdout: '', stderr: '', durationMs: 0, failure: { kind: 'start', message: `the hook command references ${undeclared.map(key => `\${user_config.${key}}`).join(', ')}, which the plugin does not declare in userConfig; this handler is not started` } }
+    }
+    if (shellFormHandlerOptions(handler).length > 0) {
+      return { stdout: '', stderr: '', durationMs: 0, failure: { kind: 'start', message: 'a shell-form plugin hook command references ${user_config.*}; use CLAUDE_PLUGIN_OPTION_<KEY> or exec form' } }
     }
     // The data directory exists before a process that is given it starts.
     ensureDataFor(hookContract(request.dialect), placesOf(places))
@@ -117,15 +124,12 @@ export class HandlerRunner {
       const substitute = (value: string): string => substituteExec(value, places, request.dialect)
       outcome = await this.shell.runExec(substitute(command), handler.args.map(substitute), { ...base, env: this.environment(places, 'exec', request.agent, request.dialect) })
     } else {
-      if (/\$\{user_config\./u.test(command)) {
-        return { stdout: '', stderr: '', durationMs: 0, failure: { kind: 'start', message: 'a shell-form plugin hook command references ${user_config.*}; use CLAUDE_PLUGIN_OPTION_<KEY> or exec form' } }
-      }
       const kind = handler.shell ?? this.shell.defaultKind
       const line = kind === 'powershell' ? powershellPlaceholders(command, request.dialect) : command
       outcome = await this.shell.runShell(line, kind, { ...base, env: this.environment(places, kind, request.agent, request.dialect) })
     }
     if (outcome.startError !== undefined) return { stdout: '', stderr: outcome.startError, durationMs: outcome.durationMs, failure: { kind: 'start', message: `failed to start: ${outcome.startError}` } }
-    if (outcome.timedOut) return { stdout: outcome.stdout, stderr: outcome.stderr, durationMs: outcome.durationMs, failure: { kind: 'timeout', message: `timed out after ${String(request.timeoutMs)}ms` } }
+    if (outcome.timedOut) return { stdout: outcome.stdout, stderr: outcome.stderr, durationMs: outcome.durationMs, failure: { kind: 'timeout', message: `timed out after ${String(outcome.timeoutMs ?? request.timeoutMs)}ms` } }
     if (outcome.cancelled) return { stdout: '', stderr: '', durationMs: outcome.durationMs, failure: { kind: 'cancelled', message: 'cancelled' } }
     return {
       ...(outcome.exitCode !== undefined ? { exitCode: outcome.exitCode } : {}),
@@ -235,7 +239,11 @@ export class HandlerRunner {
         const text = textDelta(chunk)
         if (text !== undefined) chunks.push(text)
       }
-      return { exitCode: 0, stdout: '', stderr: '', durationMs: elapsed(), verdict: parseVerdict(chunks.join('')) }
+      const answer = chunks.join('')
+      const verdict = parseVerdict(answer)
+      return verdict === undefined
+        ? { stdout: '', stderr: '', durationMs: elapsed(), failure: noVerdict('prompt', answer) }
+        : { exitCode: 0, stdout: '', stderr: '', durationMs: elapsed(), verdict }
     } catch (error: unknown) {
       if (request.signal.aborted) return { stdout: '', stderr: '', durationMs: elapsed(), failure: { kind: 'cancelled', message: 'cancelled' } }
       return { stdout: '', stderr: '', durationMs: elapsed(), failure: signal.aborted ? { kind: 'timeout', message: `timed out after ${String(request.timeoutMs)}ms` } : { kind: 'transport', message: `prompt hook model call failed: ${messageOf(error)}` } }
@@ -255,6 +263,8 @@ export class HandlerRunner {
     try {
       activation = await startActivation(subagents, {
         parent: request.agent,
+        // The answer is read from the agent's text (DSH 0.4 ignores `outputSchema` and returns no `structured`), so the
+        // JSON instruction stays the prompt's last line, where it is the last thing the agent reads.
         prompt: [{ type: 'text', text: `${promptText(handler.prompt, request.payload)}\n\n${VERDICT_SYSTEM}` }],
         outputSchema: VERDICT_SCHEMA,
       }, { provider: 'spawn', label: `${request.event} hook`, signal, delivery: 'caller' })
@@ -263,9 +273,11 @@ export class HandlerRunner {
       const result = await activation.result
       signal.removeEventListener('abort', onAbort)
       const structured = result.structured
+      const answer = (result.output ?? []).map(block => block.type === 'text' ? block.text ?? '' : '').join('')
       const verdict = typeof structured === 'object' && structured !== null && typeof (structured as { ok?: unknown }).ok === 'boolean'
         ? structured as ModelVerdict
-        : parseVerdict((result.output ?? []).map(block => block.type === 'text' ? block.text ?? '' : '').join(''))
+        : parseVerdict(answer)
+      if (verdict === undefined) return { stdout: '', stderr: '', durationMs: elapsed(), failure: noVerdict('agent', answer) }
       return { exitCode: 0, stdout: '', stderr: '', durationMs: elapsed(), verdict: { ok: verdict.ok, ...(verdict.reason !== undefined ? { reason: verdict.reason } : {}) } }
     } catch (error: unknown) {
       void activation?.dispose().catch(() => undefined)
@@ -303,25 +315,82 @@ function promptText(prompt: string, payload: Readonly<Record<string, unknown>>):
   return used ? text : `${text}\n\n${json}`
 }
 
-/** The hook model's `{"ok": …}` answer: the text from its first `{` to its last `}`. */
-export function parseVerdict(text: string): ModelVerdict {
+/**
+ * A prompt or agent hook whose model gave no `{"ok": …}` answer: a hook error that does not block. Claude Code's
+ * reference does not say what such an answer does (hooks.md, "Prompt-based hooks" and "Agent-based hooks" only say the
+ * model "must respond with JSON"); for every other hook, output that "can't be parsed" is a "non-blocking error"
+ * ("Exit code output"), and `onFailure`, which could make it block, exists only on command, HTTP and MCP tool hooks
+ * ("Block the action when a hook fails"). Only an explicit `{"ok": false}` blocks.
+ */
+function noVerdict(type: 'prompt' | 'agent', answer: string): NonNullable<RawRun['failure']> {
+  const shown = answer.trim().length > 0 ? answer.trim().slice(0, 200) : '(nothing)'
+  return { kind: 'output', message: `the ${type} hook's model did not answer with {"ok": …}; it answered: ${shown}` }
+}
+
+/** How many candidate objects of one kind {@link parseVerdict} tries, so a long answer stays linear. */
+const VERDICT_TRIES = 8
+
+/**
+ * The hook model's `{"ok": …}` answer, or undefined when it gave none. Tried in order: the whole text; the fenced
+ * blocks, last first; the text from its first `{` to its last `}`; the balanced objects of the text, last first, so
+ * an object after prose with braces of its own, or before such prose, is still found.
+ */
+export function parseVerdict(text: string): ModelVerdict | undefined {
+  const fenced = text.split('```').filter((_part, index) => index % 2 === 1).reverse().slice(0, VERDICT_TRIES)
+    // A fence's first line names its language when it holds no brace.
+    .map(block => /^[^\n{]*\n/u.test(block) ? block.slice(block.indexOf('\n') + 1) : block)
   const start = text.indexOf('{')
   const end = text.lastIndexOf('}')
-  if (start !== -1 && end > start) {
-    try {
-      const value = JSON.parse(text.slice(start, end + 1)) as Record<string, unknown>
-      if (typeof value['ok'] === 'boolean') {
-        return {
-          ok: value['ok'],
-          ...(typeof value['reason'] === 'string' ? { reason: value['reason'] } : {}),
-          ...(value['impossible'] === true ? { impossible: true } : {}),
-        }
+  const candidates = [text, ...fenced, ...(start !== -1 && end > start ? [text.slice(start, end + 1)] : []), ...balancedObjects(text)]
+  for (const candidate of candidates) {
+    const value = jsonObject(candidate.trim())
+    if (value !== undefined && typeof value['ok'] === 'boolean') {
+      return {
+        ok: value['ok'],
+        ...(typeof value['reason'] === 'string' ? { reason: value['reason'] } : {}),
+        ...(value['impossible'] === true ? { impossible: true } : {}),
       }
-    } catch {
-      // Fall through.
     }
   }
-  return { ok: false, reason: `the hook model did not answer with {"ok": …}: ${text.slice(0, 200)}` }
+  return undefined
+}
+
+/**
+ * The outermost balanced `{…}` spans of a text, last first, at most {@link VERDICT_TRIES}: one pass, braces inside a
+ * JSON string not counted. A string ends at a line break as well, since JSON has none inside a string, so a stray
+ * quote in prose hides at most the rest of its line.
+ */
+function balancedObjects(text: string): string[] {
+  const open: number[] = []
+  const spans: Array<[number, number]> = []
+  let inString = false
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]
+    if (inString) {
+      if (char === '\\') index++
+      else if (char === '"' || char === '\n') inString = false
+    } else if (char === '"') {
+      inString = open.length > 0
+    } else if (char === '{') {
+      open.push(index)
+    } else if (char === '}' && open.length > 0) {
+      const from = open.pop()!
+      // The spans this one encloses are no longer outermost.
+      while (spans.length > 0 && spans.at(-1)![0] > from) spans.pop()
+      spans.push([from, index])
+    }
+  }
+  return spans.slice(-VERDICT_TRIES).reverse().map(([from, to]) => text.slice(from, to + 1))
+}
+
+function jsonObject(text: string): Record<string, unknown> | undefined {
+  if (!text.startsWith('{') || !text.endsWith('}')) return undefined
+  try {
+    const value: unknown = JSON.parse(text)
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function textDelta(chunk: unknown): string | undefined {
@@ -380,4 +449,3 @@ function isJsonObject(text: string): boolean {
     return false
   }
 }
-

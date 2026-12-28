@@ -1,0 +1,6 @@
+{
+  "name": "e2e-gemini-parts",
+  "version": "1.0.0",
+  "description": "A Gemini CLI extension with context, a TOML command and an agent",
+  "contextFileName": "CONTEXT.md"
+}

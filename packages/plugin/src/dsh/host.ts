@@ -7,7 +7,8 @@
  * Harness Forge does not import those packages' types (most are not its
  * dependencies). So the names are listed here with the package that declares
  * them, the only place that reaches them untyped: an upgrade of DSH is checked
- * against this list. Checked against DSH 0.2.2-rc.3, 0.2.2-rc.5 and 0.3.0-alpha.1.
+ * against this list. Checked against DSH 0.2.2-rc.3, 0.2.2-rc.5, 0.3.0-alpha.1, 0.3.0-rc.5 and 0.4.0-rc.1 (every
+ * service member and event payload field used here is the same in 0.3.0-rc.5 and 0.4.0-rc.1).
  *
  * What is not DSH's surface at all lives beside this module: the command
  * interception (`commands.ts`).
@@ -22,13 +23,21 @@ export const DSH_SERVICES = {
   agentPresets: '@deepseek-ai/dsh-agent-preset-registry',
   agents: '@deepseek-ai/dsh-agent',
   approval: '@deepseek-ai/dsh-user-approval',
+  /** A browser-use provider's registration (`providerName`); DSH 0.4 lists it as a seam (docs/capability-seams.md). */
+  browserUse: '@deepseek-ai/dsh-browser-use',
   capabilityCatalog: '@kirkchinese/dsh-capability-catalog',
   capabilityCatalogServers: '@kirkchinese/dsh-capability-catalog',
   /** Not DSH's: dsh-chat-import's session import; Harness Forge yields its own to it. */
   chatImport: 'dsh-chat-import',
   commands: '@deepseek-ai/dsh-commands',
+  /** The computer-use provider's registration (`providerName`), in DSH 0.3 and later. */
+  computerUse: '@deepseek-ai/dsh-computer-use',
+  /** The Connectors section of the Plugins page (custom MCP servers), while that experimental bundle is on. */
+  connectors: '@deepseek-ai/dsh-client-ui-connectors',
   deepseekAccount: '@deepseek-ai/dsh-deepseek-account',
   llm: '@deepseek-ai/dsh-llm',
+  /** Language-server navigation behind the `lsp` tool. */
+  lsp: '@deepseek-ai/dsh-lsp',
   permissionPresets: '@deepseek-ai/dsh-permission-presets',
   planMode: '@deepseek-ai/dsh-plan-mode',
   pluginManager: '@deepseek-ai/dsh-plugin-manager',

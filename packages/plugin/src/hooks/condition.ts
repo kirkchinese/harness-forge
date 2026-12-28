@@ -25,7 +25,13 @@ import { shellCommands } from './shell-commands.js'
 import { isShellTool, type ForeignTool } from './vocabulary.js'
 
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch'])
-const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'NotebookRead'])
+/** `Read(…)` rules "apply to Read, Grep, Glob, LSP" (https://code.claude.com/docs/en/tools-reference.md); the LSP tool names its file `filePath`. */
+const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'NotebookRead', 'LSP'])
+
+/** The file a file call names: `file_path`, `path`, or the LSP tool's `filePath`. */
+export function callPath(tool: ForeignTool): unknown {
+  return tool.input['file_path'] ?? tool.input['path'] ?? tool.input['filePath']
+}
 
 /** How a permission rule is used, which file rules depend on. */
 export interface RuleUse {
@@ -43,7 +49,7 @@ export interface RuleUse {
 
 /** Whether a call is a file call that `Read(...)`/`Edit(...)` rules match by path. */
 export function isFileCall(tool: ForeignTool): boolean {
-  const path = tool.input['file_path'] ?? tool.input['path']
+  const path = callPath(tool)
   return typeof path === 'string' && tool.aliases.some(alias => WRITE_TOOLS.has(alias) || READ_TOOLS.has(alias))
 }
 
@@ -65,7 +71,7 @@ export function conditionMatches(rule: string, tool: ForeignTool, cwd: string, u
   if (specifier === undefined || specifier === '' || specifier === '*') return true
   if (isShellTool(tool.dshName)) return shellRuleMatches(specifier, String(tool.input['command'] ?? ''), unknown, shellOf(tool))
   if (name === 'WebFetch' && specifier.startsWith('domain:')) return domainMatches(specifier.slice('domain:'.length), String(tool.input['url'] ?? ''), unknown)
-  const path = tool.input['file_path'] ?? tool.input['path']
+  const path = callPath(tool)
   if (typeof path === 'string' && (WRITE_TOOLS.has(name) || READ_TOOLS.has(name))) return fileRuleMatches(specifier, path, cwd, unknown, use)
   const subject = tool.input['subagent_type'] ?? tool.input['skill'] ?? tool.input['query'] ?? tool.input['url'] ?? tool.input['pattern'] ?? ''
   return glob(specifier, true).match(String(subject)) ?? unknown

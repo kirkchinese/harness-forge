@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Harness Forge code intelligence",
+    "description": "Starts the language servers migrated Claude Code plugins declare, offers the model the LSP tool, and reports new problems after each edit. Needs the Harness Forge row."
+  }
+}

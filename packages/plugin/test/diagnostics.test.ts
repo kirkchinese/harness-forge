@@ -53,7 +53,7 @@ describe('diagnostics', () => {
     const zh = (key: string): string => (chinese as Record<string, string>)[key] ?? key
     const hooks = { kind: 'hooks', name: 'inline', events: ['Interrupt', 'SubagentStop', 'Stop'] }
     expect(mountLabel(hooks, en as never)).toBe('Hooks (inline): Interrupt, SubagentStop, Stop')
-    expect(mountLabel(hooks, zh as never)).toBe('Hook（inline）：Interrupt、SubagentStop、Stop')
+    expect(mountLabel(hooks, zh as never)).toBe('钩子（inline）：Interrupt、SubagentStop、Stop')
     expect(mountLabel({ kind: 'mcp', name: 'db' }, en as never)).toBe('MCP server: db')
   })
 })

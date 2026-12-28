@@ -30,11 +30,14 @@ export type MountKind =
   | 'hooks'
   | 'codex-notify'
   | 'codex-instructions'
+  | 'instructions'
   | 'agent'
   | 'claude-mod'
   | 'opencode-plugin'
   | 'settings'
   | 'user-config'
+  | 'statusline'
+  | 'lsp'
 
 /** The row that mounts each kind, as the workbench names it when that row is off. */
 export const ROW_OF_KIND: Readonly<Record<MountKind, string>> = {
@@ -45,11 +48,14 @@ export const ROW_OF_KIND: Readonly<Record<MountKind, string>> = {
   'hooks': 'hooks',
   'codex-notify': 'hooks',
   'codex-instructions': 'hooks',
+  'instructions': 'context',
   'agent': 'agents',
   'claude-mod': 'mods',
   'opencode-plugin': 'opencode',
   'settings': 'harness-forge',
   'user-config': 'harness-forge',
+  'statusline': 'statusline',
+  'lsp': 'lsp',
 }
 
 /**
@@ -126,6 +132,11 @@ export interface HooksApi {
   setChecker(checker: { checks(exec: unknown): boolean; check(exec: unknown, verdict: ToolVerdict): Promise<ToolVerdict> }): Disposer
   /** Variables another runtime adds to a shell call's environment (OpenCode's `shell.env`). */
   addShellEnv(provider: (exec: unknown) => Promise<Record<string, string>>): Disposer
+  /**
+   * The Claude Code–format transcript mirror of a live root session, refreshed to its events (what hooks get as
+   * `transcript_path`); undefined for a session it does not know. Optional: rows read it only where it is offered.
+   */
+  transcriptPath?(sessionId: string): string | undefined
 }
 
 /** What the skills row offers. */
@@ -164,6 +175,8 @@ export interface CommandsApi {
   registerAdded(command: ForeignCommand, scope: MountScope, takenNames: Set<string>): { readonly name: string; readonly dispose: () => void } | undefined
   /** OpenCode's `command.execute.before` for imported OpenCode commands; one provider at most. */
   setBeforeSubmit(hook: (agent: unknown, command: { name: string; args: string }, prompt: string) => Promise<string[] | { stopped: string }>): Disposer
+  /** The output style selected now (`/output-style`), `default` when none. Optional, as {@link HooksApi.transcriptPath}. */
+  outputStyle?(): string
 }
 
 /** What the MCP row offers. */
@@ -279,12 +292,22 @@ export interface ContextStatus {
   readonly codex?: CodexInstructionStatus
   /** Set when reading stopped at a limit: why, and where. */
   readonly stopped?: string
+  /** What each migrated instructions part adds (`InstructionsComponent`), in the order added. */
+  readonly added?: readonly { readonly partId: string; readonly path: string; readonly bytes: number }[]
+  /** Files left out because the same text is in the prompt already, and the file whose text each repeats. */
+  readonly duplicates?: readonly { readonly path: string; readonly partId?: string; readonly sameAs: string }[]
 }
 
 /** What the context row offers. */
 export interface ContextApi {
   /** The instruction files of a workspace; the default workspace without `cwd`. */
   status(cwd?: string): ContextStatus
+  /**
+   * The texts the system prompt has from elsewhere than instructions parts, by normalized text (see core
+   * `normalizedText`): what DSH loads itself in the workspace and what the row adds of Claude Code's and Codex's
+   * files, each with the file it is from. The default workspace without `cwd`.
+   */
+  promptTexts?(cwd?: string): ReadonlyMap<string, string>
 }
 
 /** What the porter row offers: a gap described as a brief, handed to DSH's creation mode. */
@@ -295,6 +318,16 @@ export interface PorterApi {
   task(plugin: ForeignPlugin, gaps: readonly Gap[], componentId: string, language?: string): string
   /** Start a creation-mode session working on the part's task, and record it as the part's port session. */
   port(plugin: ForeignPlugin, gaps: readonly Gap[], componentId: string, location: { readonly workspaceId?: string; readonly cwd?: string }, language?: string): Promise<{ readonly sessionId: string }>
+  /** The first message of a capability's port session: the protocol, then the capability's brief (every plugin that needs it). */
+  capabilityTask(port: CapabilityPort, language?: string): string
+  /** Start a creation-mode session providing a capability, and record it as that capability's port session. */
+  portCapability(port: CapabilityPort, location: { readonly workspaceId?: string; readonly cwd?: string }, language?: string): Promise<{ readonly sessionId: string }>
+}
+
+/** A capability to port, with the plugins that need it and their parts that do. */
+export interface CapabilityPort {
+  readonly capability: string
+  readonly needs: ReadonlyArray<{ readonly plugin: ForeignPlugin; readonly components: readonly ForeignComponent[] }>
 }
 
 /** The optional APIs, by row. */
@@ -320,13 +353,15 @@ export function mountKindOf(action: PlanAction, component: ForeignComponent): Mo
     case 'register-agent': return 'agent'
     case 'apply-settings': return 'settings'
     case 'report-ui':
-      return component.kind === 'ui' && component.surface === 'output-style' && component.specPath !== undefined
-        ? 'output-style'
-        : { skipped: 'UI surface has no DSH adapter yet' }
+      if (component.kind === 'ui' && component.surface === 'output-style' && component.specPath !== undefined) return 'output-style'
+      if (component.kind === 'ui' && component.surface === 'statusline') return 'statusline'
+      return { skipped: 'UI surface has no DSH adapter yet' }
     case 'report-code':
       if (component.kind === 'other' && component.originalKind === 'codex-notify') return 'codex-notify'
       if (component.kind === 'other' && component.originalKind === 'codex-instructions' && component.path !== undefined) return 'codex-instructions'
+      if (component.kind === 'other' && component.originalKind === 'instructions') return 'instructions'
       if (component.kind === 'other' && component.originalKind === 'user-config') return 'user-config'
+      if (component.kind === 'other' && component.originalKind === 'lsp-server') return 'lsp'
       if (component.kind === 'other') return { skipped: `${component.originalKind} is not mapped to DSH` }
       if (component.kind === 'code' && component.runtime === 'claude-mod') return 'claude-mod'
       if (component.kind === 'code' && component.runtime === 'opencode-plugin') return 'opencode-plugin'

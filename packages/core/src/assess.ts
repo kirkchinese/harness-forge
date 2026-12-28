@@ -5,7 +5,7 @@
  * supplies outcomes.
  * @module @kirkchinese/harness-forge-core
  */
-import { EXECUTED_HOOK_HANDLERS, OBSERVED_ONLY_HOOK_EVENTS, SERVED_HOOK_EVENTS } from './hook-events.js'
+import { CANNOT_STOP_HOOK_EVENTS, EXECUTED_HOOK_HANDLERS, SERVED_HOOK_EVENTS } from './hook-events.js'
 import { countComponents } from './types.js'
 import type {
   CompatibilityLevel,
@@ -17,17 +17,86 @@ import type {
   ForeignComponent,
   ForeignPlugin,
   Gap,
+  McpComponent,
 } from './types.js'
 
 /**
  * Parts of a harness's own configuration DSH runs as they are: Codex's
  * global instructions (added to the main system prompt), its `notify`
- * program (run after each completed turn), and a Claude Code plugin's
- * `userConfig` options (asked for, stored and substituted).
+ * program (run after each completed turn), a Claude Code plugin's
+ * `userConfig` options (asked for, stored and substituted), its LSP
+ * servers (started by Harness Forge's LSP row, which offers the `LSP` tool
+ * and the diagnostics after edits), and the text other harnesses add to
+ * every session (`instructions`, added to the system prompt by the context
+ * row).
  */
 function mappedOther(component: Extract<ForeignComponent, { kind: 'other' }>): boolean {
-  return component.originalKind === 'codex-notify' || component.originalKind === 'user-config' || (component.originalKind === 'codex-instructions' && component.path !== undefined)
+  return component.originalKind === 'instructions' || component.originalKind === 'codex-notify' || component.originalKind === 'user-config' || component.originalKind === 'lsp-server'
+    || (component.originalKind === 'codex-instructions' && component.path !== undefined)
 }
+
+/** An app whose servers refuse callers other than the app. */
+export type BoundApp = 'codex-app'
+
+/**
+ * Why an MCP server works only inside its app: the app channels it forwards that are not set here, or the app's own
+ * runtime that it runs.
+ */
+export interface AppBinding {
+  readonly app: BoundApp
+  /** The variables of the app's channel the configuration forwards and this environment does not set. */
+  readonly variables: readonly string[]
+  /** The command, when it is the app's own runtime. */
+  readonly command?: string
+}
+
+/**
+ * Variables only an app sets for the servers it starts. A configuration forwards one as `${NAME}` (Codex `env_vars`,
+ * https://developers.openai.com/codex/mcp; Claude Code `.mcp.json` `env`). `BROWSER_USE_ACCESS_*` is the channel the
+ * Codex app gives its browser-use runtime to check that a call comes from one of its turns: undocumented, read from
+ * the app's bundled `unified-computer-use` plugin (26.1201.41126, `.mcp.json` `env_vars`
+ * `BROWSER_USE_ACCESS_EXECUTOR_ID`, `_PIPE_PATH`, `_VERIFYING_IDENTITY`). Started without it, the server answers every
+ * browser action "Cannot verify browser access without the current turn" (seen in DSH on 2026-12-27). That check is
+ * OpenAI's access control: Harness Forge never sets these variables.
+ */
+const APP_CHANNELS: ReadonlyArray<{ readonly app: BoundApp; readonly prefix: string }> = [
+  { app: 'codex-app', prefix: 'BROWSER_USE_ACCESS_' },
+]
+
+/**
+ * Runtimes inside an app's bundle that refuse callers other than the app: the Codex app's computer-use runtime
+ * (`/usr/lib/chatgpt/resources/cua_node/bin/node_repl` on Linux, the command of its `cua_repl` server and of the
+ * `node_repl` server it writes into `~/.codex/config.toml`), which checks the channel above on every browser action.
+ * Undocumented; the path is the one the app's own configuration names, `resources` matched in either case so the
+ * macOS bundle's `Contents/Resources` reads the same.
+ */
+const APP_RUNTIMES: ReadonlyArray<{ readonly app: BoundApp; readonly command: RegExp }> = [
+  { app: 'codex-app', command: /[\\/]resources[\\/]cua_node[\\/]/iu },
+]
+
+/**
+ * Whether an MCP server works only inside its app: its configuration forwards variables of an app's channel that this
+ * environment does not set, or its command is an app's own runtime while no variable of that app's channel is set.
+ * @param env - the environment the server would start in; a variable set there is the app's own (DSH started by it).
+ */
+export function appBinding(component: McpComponent, env: Readonly<Record<string, string | undefined>> = {}): AppBinding | undefined {
+  const set = (name: string): boolean => (env[name] ?? '').length > 0
+  const forwarded = Object.entries(component.env ?? {}).filter(([name, value]) => value === `\${${name}}`).map(([name]) => name)
+  for (const channel of APP_CHANNELS) {
+    const unset = forwarded.filter(name => name.startsWith(channel.prefix) && !set(name))
+    if (unset.length > 0) return { app: channel.app, variables: unset, ...(component.command !== undefined ? { command: component.command } : {}) }
+  }
+  const command = component.command
+  if (command === undefined) return undefined
+  for (const runtime of APP_RUNTIMES) {
+    const channel = APP_CHANNELS.find(item => item.app === runtime.app)
+    if (runtime.command.test(command) && !Object.keys(env).some(name => channel !== undefined && name.startsWith(channel.prefix) && set(name))) return { app: runtime.app, variables: [], command }
+  }
+  return undefined
+}
+
+/** The app's name in English, for summaries; screens word the app themselves. */
+const BOUND_APP_LABEL: Readonly<Record<BoundApp, string>> = { 'codex-app': 'Codex app' }
 
 /** Context cost heuristic used until a real schema/token probe runs. */
 export function estimateContextCost(plugin: ForeignPlugin): ContextCost {
@@ -63,6 +132,19 @@ export function collectGaps(plugin: ForeignPlugin): Gap[] {
         suggestedAction: 'skip',
       })
     }
+    // Read as DSH starts servers: without the app's channel (DSH is not the app).
+    const bound = component.kind === 'mcp' && component.notStarted === undefined ? appBinding(component) : undefined
+    if (bound !== undefined) {
+      gaps.push({
+        id: `${component.id}:app-bound`,
+        componentId: component.id,
+        // What it checks for lies outside DSH (a turn of the app): an adapter cannot supply it, a provider of the capability can.
+        kind: 'external-requirement',
+        summary: `MCP server only works inside the ${BOUND_APP_LABEL[bound.app]}: ${bound.variables.length > 0 ? `it needs ${bound.variables.join(', ')}, which only the app sets` : `${bound.command ?? 'its command'} is the app's own runtime, which refuses other callers`}`,
+        detail: 'DSH can start it, but every call that needs the app fails; DSH has to provide what it does itself.',
+        suggestedAction: 'skip',
+      })
+    }
     if (component.kind === 'mcp' && component.transport === 'unknown' && (component.notStarted === undefined || component.notStarted.code === 'unknown-transport')) {
       gaps.push({
         id: `${component.id}:transport`,
@@ -73,16 +155,28 @@ export function collectGaps(plugin: ForeignPlugin): Gap[] {
         suggestedAction: 'skip',
       })
     }
-    if (component.kind === 'hooks' && (component.blockedHandlers ?? []).length > 0) {
-      const blocked = component.blockedHandlers ?? []
+    const undeclared = component.kind === 'hooks' ? (component.blockedHandlers ?? []).filter(handler => handler.code === 'user-config-undeclared') : []
+    if (undeclared.length > 0) {
       gaps.push({
         id: `${component.id}:undeclared-option`,
         componentId: component.id,
         // Not 'external-requirement': that reads as the whole part being impossible, and the other handlers run.
         // Neither the person nor an adapter can supply an option the plugin never declared, so it is not portable either.
         kind: 'other',
-        summary: `Hook handler(s) not started in DSH, for an option the plugin does not declare: ${blocked.map(handler => `${handler.event} \`${handler.command}\` uses ${handler.options.join(', ')}`).join('; ')}`,
+        summary: `Hook handler(s) not started in DSH, for an option the plugin does not declare: ${undeclared.map(handler => `${handler.event} \`${handler.command}\` uses ${handler.options.join(', ')}`).join('; ')}`,
         detail: 'Only these handlers do not start; the other handlers of the hooks run.',
+        suggestedAction: 'skip',
+      })
+    }
+    const shellForm = component.kind === 'hooks' ? (component.blockedHandlers ?? []).filter(handler => handler.code === 'user-config-shell-form') : []
+    if (shellForm.length > 0) {
+      gaps.push({
+        id: `${component.id}:shell-form-option`,
+        componentId: component.id,
+        // As above: the other handlers run, and the fix is the plugin's (exec form or CLAUDE_PLUGIN_OPTION_<KEY>).
+        kind: 'other',
+        summary: `Hook handler(s) not started, as in Claude Code since v2.1.207, for \${user_config.*} in a shell-form command: ${shellForm.map(handler => `${handler.event} \`${handler.command}\` uses ${handler.options.join(', ')}`).join('; ')}`,
+        detail: 'Only these handlers do not start; the plugin would pass the value as CLAUDE_PLUGIN_OPTION_<KEY> or use exec form (args).',
         suggestedAction: 'skip',
       })
     }
@@ -109,7 +203,7 @@ export function collectGaps(plugin: ForeignPlugin): Gap[] {
           suggestedAction: 'accept-difference',
         })
       }
-      const observed = component.events.filter(event => OBSERVED_ONLY_HOOK_EVENTS.has(event))
+      const observed = component.events.filter(event => CANNOT_STOP_HOOK_EVENTS[plugin.source]?.has(event) === true)
       if (observed.length > 0) {
         gaps.push({
           id: `${component.id}:observed`,
@@ -150,7 +244,8 @@ export function collectGaps(plugin: ForeignPlugin): Gap[] {
         detail: 'DSH keeps its own coding instructions; a style with keep-coding-instructions: false cannot remove them. Select it with /output-style.',
         suggestedAction: 'accept-difference',
       })
-    } else if (component.kind === 'ui') {
+    } else if (component.kind === 'ui' && component.surface !== 'statusline') {
+      // A status line runs in Harness Forge's status line row, which draws it under the conversation.
       gaps.push({
         id: `${component.id}:ui`,
         componentId: component.id,

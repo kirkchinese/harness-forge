@@ -22,6 +22,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { appendRecord } from '../dsh/session-records.js'
 import { homedir } from 'node:os'
 import {
+  appBinding,
   claudeMcpApproval,
   dialects,
   isInside,
@@ -37,7 +38,7 @@ import { appendNotice } from '../hooks/notice.js'
 import { pluginDataDir } from '../mcp/mount.js'
 import { messageOf } from '../shared/util.js'
 import { mountKindOf, type MountKind, type Mounter, type MountScope } from './contract.js'
-import { failedToSwitchOff, inactive, type Ledger } from './ledger.js'
+import { appOnly, failedToSwitchOff, inactive, type Ledger } from './ledger.js'
 import { LiveMounts } from './live-mounts.js'
 import { WAITING_FOR_APPROVAL, WAITING_FOR_TRUST, type WorkspaceTrust, type WorkspaceTrustState } from './trust.js'
 
@@ -54,15 +55,23 @@ export interface ProjectSession {
   readonly outcomes: readonly ComponentOutcome[]
 }
 
-/** A project part that waits for the workspace to be trusted (or its MCP server approved). */
+/** A project part that waits for the workspace to be trusted (or its MCP server approved), or a part a row holds back there. */
 export interface WaitingPart {
   readonly pluginId: string
   readonly componentId: string
-  readonly kind: ForeignComponent['kind']
+  /** `lsp`: a migrated plugin's language server, which would run the workspace's code (see `lsp/row.ts`). */
+  readonly kind: ForeignComponent['kind'] | 'lsp'
   readonly name: string
   /** What it would do: run hook commands, start an MCP server, … */
   readonly does: string
   readonly message: string
+}
+
+/** A part outside the workspace's own files that a row holds back until the workspace is trusted, and where it would run. */
+export interface HeldPart {
+  readonly workspace: string
+  readonly cwd: string
+  readonly part: WaitingPart
 }
 
 interface Mount extends ProjectSession {
@@ -126,6 +135,8 @@ export class ProjectAssets {
   /** Bumped on every trust change: a mount that was running across one is stale. */
   private generation = 0
   private readonly stopTrust: () => void
+  /** Rows that hold parts back until a workspace is trusted (the LSP row's servers). */
+  private readonly held = new Set<() => readonly HeldPart[]>()
 
   constructor(private readonly ledger: Ledger, private readonly dataRoot: string, readonly trust: WorkspaceTrust, private readonly fault?: (error: unknown) => void) {
     this.stopTrust = trust.onChange((workspace) => {
@@ -137,6 +148,25 @@ export class ProjectAssets {
   /** A directory's trust now, with the generation it belongs to: read together, with no await between. */
   private snapshot(cwd: string): { trust: WorkspaceTrustState; generation: number } {
     return { trust: this.trust.state(cwd), generation: this.generation }
+  }
+
+  /**
+   * List the parts a row holds back until their workspace is trusted with that workspace's project parts, so its
+   * banner names them. Returns the removal.
+   */
+  holdForTrust(source: () => readonly HeldPart[]): () => void {
+    this.held.add(source)
+    return () => { this.held.delete(source) }
+  }
+
+  private heldParts(): HeldPart[] {
+    return [...this.held].flatMap(source => source())
+  }
+
+  /** What waits for the trust of the workspace that holds `cwd`: its project parts, then what rows hold back in it. */
+  waitingIn(cwd: string, state: WorkspaceTrustState = this.trust.state(cwd)): WaitingPart[] {
+    const held = state.trusted ? [] : this.heldParts().filter(item => item.workspace === state.workspace).map(item => item.part)
+    return [...waitingParts(cwd, state), ...held]
   }
 
   /** Run `task` after everything asked for before it. */
@@ -180,9 +210,10 @@ export class ProjectAssets {
     for (const pending of this.mounts.values()) {
       for (const mount of await pending.catch(() => [])) if (!byWorkspace.has(mount.workspace)) byWorkspace.set(mount.workspace, mount.cwd)
     }
+    for (const item of this.heldParts()) if (!byWorkspace.has(item.workspace)) byWorkspace.set(item.workspace, item.cwd)
     return [...byWorkspace.values()].map((cwd) => {
       const state = this.trust.state(cwd)
-      return { ...state, cwd, waiting: waitingParts(cwd, state) }
+      return { ...state, cwd, waiting: this.waitingIn(cwd, state) }
     })
   }
 
@@ -256,6 +287,12 @@ export class ProjectAssets {
       const kind = mountKindOf(action, component)
       if (typeof kind !== 'string') {
         outcomes.set(component.id, { componentId: component.id, status: 'skipped', level: 'L0', evidence: 'source', message: kind.skipped })
+        continue
+      }
+      // A project's server that only works inside its app is left out, as a plugin's is (`appOnly`).
+      const bound = component.kind === 'mcp' && component.notStarted === undefined && !mount.live.has(action.id) ? appBinding(component, process.env) : undefined
+      if (bound !== undefined) {
+        outcomes.set(component.id, appOnly(component.id, bound))
         continue
       }
       // Its withdrawal failed: it stays live as it was, and the next reconcile retries.

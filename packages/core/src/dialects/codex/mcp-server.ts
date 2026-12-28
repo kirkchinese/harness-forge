@@ -40,7 +40,7 @@ const CHATGPT_AUTH = 'chatgpt'
 /** The English wording of each reason a server is not started, for logs, plans and agents; screens word the code themselves. */
 const NOT_STARTED_DETAIL: Readonly<Record<McpNotStartedCode, string>> = {
   'disabled-in-plugin': 'disabled in the plugin',
-  'disabled-in-config': 'disabled in config.toml',
+  'disabled-in-config': 'disabled in the harness\'s own settings',
   'needs-chatgpt-sign-in': 'needs ChatGPT sign-in, which DSH cannot provide',
   'no-url': 'declares no URL; Claude Code skips it too (a placeholder for a connector set up later, such as in a Claude app)',
   'no-command': 'declares the stdio transport but no command to start, so no harness can start it',
@@ -51,9 +51,10 @@ const NOT_STARTED_DETAIL: Readonly<Record<McpNotStartedCode, string>> = {
 /** Codes of servers no harness starts at all, which DSH cannot start either. */
 const UNSUPPORTED_CODES: ReadonlySet<McpNotStartedCode> = new Set(['needs-chatgpt-sign-in', 'no-url', 'no-command', 'unknown-transport', 'user-config-undeclared'])
 
-/** A server that is not started, with the reason `code` says in English. */
-export function notStartedBy(code: McpNotStartedCode): NonNullable<McpComponent['notStarted']> {
-  return { reason: UNSUPPORTED_CODES.has(code) ? 'unsupported' : 'disabled', code, detail: NOT_STARTED_DETAIL[code] }
+/** A server that is not started, with the reason `code` says in English; `file` names the settings file that switched it off. */
+export function notStartedBy(code: McpNotStartedCode, file?: string): NonNullable<McpComponent['notStarted']> {
+  const detail = code === 'disabled-in-config' && file !== undefined ? `disabled in ${file}` : NOT_STARTED_DETAIL[code]
+  return { reason: UNSUPPORTED_CODES.has(code) ? 'unsupported' : 'disabled', code, detail }
 }
 
 /** Milliseconds in one of Codex's `*_sec` values. */
@@ -82,7 +83,7 @@ export function codexMcpServer(raw: Record<string, unknown>, base: CodexMcpBase)
   const startupTimeoutMs = seconds(raw['startup_timeout_sec'])
   const toolTimeoutMs = seconds(raw['tool_timeout_sec'])
   const notStarted = raw['enabled'] === false
-    ? notStartedBy(base.disabledCode)
+    ? notStartedBy(base.disabledCode, 'config.toml')
     : raw['auth'] === CHATGPT_AUTH ? notStartedBy('needs-chatgpt-sign-in') : undefined
   return {
     id: base.id,

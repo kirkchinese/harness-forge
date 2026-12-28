@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dataOption, dataSize } from '../src/client/migrated.js'
+import { dataOption, dataSize } from '../src/client/plugin-data.js'
 import type { Key, TFn } from '../src/client/shared.js'
 import english from '../src/client/locale/en.json' with { type: 'json' }
 import chinese from '../src/client/locale/zh.json' with { type: 'json' }

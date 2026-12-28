@@ -201,12 +201,14 @@ export function trustRequirement(component: ForeignComponent): string | undefine
       if (raw['hooks'] !== undefined) return 'declares hooks'
       if (raw['allowed-tools'] !== undefined || raw['allowedTools'] !== undefined) return 'pre-approves tools'
       const body = component.kind === 'command' ? component.body : readText(component.bodyPath) ?? ''
-      return hasShellDirective(body) ? 'runs shell commands' : undefined
+      // A Gemini CLI command runs `!{…}`.
+      const shell = component.kind === 'command' && component.syntax === 'gemini' ? body.includes('!{') : hasShellDirective(body)
+      return shell ? 'runs shell commands' : undefined
     }
     case 'agent':
       return component.frontmatter['hooks'] !== undefined || component.frontmatter['mcpServers'] !== undefined ? 'declares hooks or MCP servers' : undefined
     case 'ui': return component.surface === 'output-style' ? undefined : 'runs a command'
-    case 'other': return component.originalKind === 'codex-instructions' ? undefined : 'runs a command'
+    case 'other': return component.originalKind === 'codex-instructions' || component.originalKind === 'instructions' ? undefined : 'runs a command'
     default: return 'runs code'
   }
 }

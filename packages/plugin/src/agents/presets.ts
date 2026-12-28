@@ -16,8 +16,10 @@ import * as subagentTool from '@deepseek-ai/dsh-tool-subagent'
 import { load } from 'js-yaml'
 import { kebabCase, toolList, type AgentComponent } from '@kirkchinese/harness-forge-core'
 import { dshToolsFor } from '../hooks/vocabulary.js'
+import { geminiToolEntry } from '../capabilities/gemini-tools.js'
 import { dshService } from '../dsh/host.js'
 import { ensureDataFor, expandField, partContract, type PartPlaces } from '../shared/plugin-environment.js'
+import { knownTools, toolDialect, withToolNameNote } from '../capabilities/tool-names.js'
 
 /** One mounted agent preset. */
 export interface AgentMount {
@@ -44,6 +46,15 @@ const INSTRUCTIONS = '@deepseek-ai/dsh-agent-instructions'
 const TOOL_FILTER = '@kirkchinese/harness-forge/preset-tool-filter'
 const FS_SEARCH = '@deepseek-ai/dsh-tool-fs-search'
 const FS_SEARCH_STAND_IN = '@kirkchinese/harness-forge/preset-fs-search'
+/**
+ * The root rows of DSH 0.2.3-alpha.2 and later (`dsh-tools` "compose registries"): a native root offers each tool as
+ * its own entry; a PTC root (the `ptc` preset) offers only `run_code`, whose programs reach Node itself, past every
+ * tool list ("Direct filesystem, network and subprocess operations remain Node operations", `dsh-ptc-runtime-node`).
+ */
+const NATIVE_ROOT = '@deepseek-ai/dsh-tool-registry-native'
+const PTC_ROOT = '@deepseek-ai/dsh-tool-registry-ptc'
+/** The same choice in DSH 0.2.2, whose `ptc` preset mounts this executor; an agent without one calls its tools itself. */
+const PTC_EXECUTOR = '@deepseek-ai/dsh-tool-executor-ptc'
 
 /** The model-facing delegation tool for imported agents. */
 export const AGENT_TOOL_NAME = 'agent'
@@ -53,20 +64,30 @@ export function agentPresetId(pluginName: string, agentName: string): string {
   return kebabCase(`${pluginName}-${agentName}`)
 }
 
-/** Map an agent's tool lists to DSH tool names; unknown names are reported. */
+/**
+ * Map an agent's tool lists to DSH tool names; unknown names are reported. A Gemini CLI agent's names are Gemini CLI's
+ * (`gemini-tools.ts`), where `*` grants every tool: the list then filters nothing.
+ */
 export function agentTools(component: AgentComponent): { allow?: string[]; deny?: string[]; unknown: string[] } {
   const unknown: string[] = []
+  const gemini = component.id.startsWith('gemini-cli:')
+  let all = false
   const map = (names: readonly string[] | undefined): string[] | undefined => {
     if (names === undefined) return undefined
     const mapped = new Set<string>()
     for (const name of names) {
-      const tools = dshToolsFor(name, component.id.startsWith('codex:') ? 'codex' : 'claude-code')
-      if (tools.length === 0) unknown.push(name)
-      for (const tool of tools) mapped.add(tool)
+      const entry = gemini ? geminiToolEntry(name) : dshToolsFor(name, component.id.startsWith('codex:') ? 'codex' : 'claude-code')
+      if (entry === 'all') {
+        all = true
+        continue
+      }
+      if (entry.length === 0) unknown.push(name)
+      for (const tool of entry) mapped.add(tool)
     }
     return [...mapped]
   }
-  const allow = map(toolList(component.frontmatter['tools']))
+  const listed = map(toolList(component.frontmatter['tools']))
+  const allow = all ? undefined : listed
   const deny = map(toolList(component.frontmatter['disallowedTools'] ?? component.frontmatter['disallowed-tools']))
   return { ...(allow !== undefined ? { allow } : {}), ...(deny !== undefined ? { deny } : {}), unknown }
 }
@@ -170,11 +191,43 @@ export function narrowRows(rows: readonly PresetRow[], allow: ReadonlySet<string
   return out
 }
 
+/** Whether a row, or a row of a group in it, is named `name`. */
+function hasRow(rows: readonly PresetRow[], name: string): boolean {
+  return rows.some(row => row.name === name || (row.name === 'cordis:group' && Array.isArray(row.config) && hasRow(row.config as PresetRow[], name)))
+}
+
+/** The rows without any named `name`, in groups too; a group left empty goes. */
+function withoutRow(rows: readonly PresetRow[], name: string): PresetRow[] {
+  const out: PresetRow[] = []
+  for (const row of rows) {
+    if (row.name === name) continue
+    if (row.name === 'cordis:group' && Array.isArray(row.config)) {
+      const inner = withoutRow(row.config as PresetRow[], name)
+      if (inner.length > 0) out.push({ ...row, config: inner } as PresetRow)
+      continue
+    }
+    out.push(row)
+  }
+  return out
+}
+
+/**
+ * The rows of an agent whose tools are filtered, on DSH's native root: a tool list holds only where each tool is a
+ * call of its own, and a `run_code` program is not (see {@link PTC_ROOT}). The PTC rows go, and where DSH composes
+ * roots (`tools.setRoot`, from 0.2.3-alpha.2) a native root row is added unless one is there, as DSH's `chat` preset
+ * carries one, so a profile whose base root is PTC does not decide it either.
+ */
+export function nativeRows(rows: readonly PresetRow[], tools: unknown): PresetRow[] {
+  const native = withoutRow(withoutRow(rows, PTC_ROOT), PTC_EXECUTOR)
+  const composesRoots = typeof (tools as { setRoot?: unknown } | undefined)?.setRoot === 'function'
+  return !composesRoots || hasRow(native, NATIVE_ROOT) ? native : [...native, { id: 'tool-registry-native', name: NATIVE_ROOT } as PresetRow]
+}
+
 /**
  * Register one agent as a preset built on the host's default preset.
  * @throws when the host composes no preset registry (headless and SDK profiles).
  */
-export async function mountAgentPreset(ctx: Context, component: AgentComponent, pluginName: string, places: PartPlaces = {}): Promise<AgentMount> {
+export async function mountAgentPreset(ctx: Context, component: AgentComponent, pluginName: string, places: PartPlaces = {}, harness?: string): Promise<AgentMount> {
   const registry = dshService(ctx, 'agentPresets') as AgentPresetRegistry | undefined
   if (registry === undefined) throw new Error('this DSH profile composes no agent presets; agents run in the Web and Desktop profiles')
   if (component.body.trim().length === 0) throw new Error(`agent "${component.name}" has an empty prompt`)
@@ -182,7 +235,8 @@ export async function mountAgentPreset(ctx: Context, component: AgentComponent, 
   // Claude Code resolves `${...}` anywhere in an agent's Markdown body (`plugin-environment.ts`, `content`).
   const content = partContract('claude-code', 'content')
   ensureDataFor(content, places, [component.body])
-  const prompt = expandField(component.body.trim(), content, places, {}, 'forward')
+  // DSH's names for the tools of its harness the prompt names, after it (`capabilities/tool-names.ts`).
+  const prompt = withToolNameNote(expandField(component.body.trim(), content, places, {}, 'forward'), toolDialect(harness), 'agent', knownTools(ctx))
   const tools = agentTools(component)
   // `memory` enables Read, Write and Edit for the memory files; `permissionMode: plan` is read-only.
   const memory = ['user', 'project', 'local'].includes(String(component.frontmatter['memory']))
@@ -194,9 +248,10 @@ export async function mountAgentPreset(ctx: Context, component: AgentComponent, 
   // `omitClaudeMd` starts the agent without the project instruction files.
   const rows = narrowRows(base, allow, deny).filter(row => !(component.frontmatter['omitClaudeMd'] === true && row.name === INSTRUCTIONS))
   const filter = { ...(listed !== undefined ? { allow: listed } : {}), ...(denied.length > 0 ? { deny: denied } : {}) }
+  const filtered = Object.keys(filter).length > 0
   const plugins: PresetRow[] = [
-    ...rows.map(row => row.name === PERSONA ? { ...row, config: { ...(row.config as object | undefined), prefix: prompt } } : row),
-    ...(Object.keys(filter).length > 0 ? [{ id: 'harness-forge-tool-filter', name: TOOL_FILTER, config: filter }] : []),
+    ...(filtered ? nativeRows(rows, dshService(ctx, 'tools')) : rows).map(row => row.name === PERSONA ? { ...row, config: { ...(row.config as object | undefined), prefix: prompt } } : row),
+    ...(filtered ? [{ id: 'harness-forge-tool-filter', name: TOOL_FILTER, config: filter }] : []),
   ]
   const presetId = agentPresetId(pluginName, component.name)
   const dispose = await registry.register({

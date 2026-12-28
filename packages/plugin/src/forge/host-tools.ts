@@ -40,6 +40,17 @@ const HOST_ONLY: Readonly<Record<string, HostOnlyTool>> = {
   PushNotification: { harness: 'claude-code', doc: CLAUDE_TOOLS_DOC },
   // "Uploads ONBOARDING.md and returns a share link … Available to claude.ai subscribers on Team and Enterprise plans".
   ShareOnboardingGuide: { harness: 'claude-code', doc: CLAUDE_TOOLS_DOC },
+  // "Lists installed claude.ai connectors. Cloud sessions only" (read 2026-12-27).
+  ListConnectors: { harness: 'claude-code', doc: CLAUDE_TOOLS_DOC },
+  // "Searches for claude.ai connectors by keyword. Cloud sessions only".
+  SearchMcpRegistry: { harness: 'claude-code', doc: CLAUDE_TOOLS_DOC },
+  // "Suggests connectors from `SearchMcpRegistry` results. Cloud sessions only".
+  SuggestConnectors: { harness: 'claude-code', doc: CLAUDE_TOOLS_DOC },
+}
+
+/** Every documented host-only tool, for the tool-name note (`capabilities/tool-names.ts`). */
+export function hostOnlyTools(harness: string): string[] {
+  return Object.entries(HOST_ONLY).filter(([, tool]) => tool.harness === harness).map(([name]) => name)
 }
 
 /** The documented host-only tool of this name, if it is one. */

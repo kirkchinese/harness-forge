@@ -1,0 +1,4 @@
+# The server the Codex app writes into ~/.codex/config.toml, which the browser and chrome plugins' hooks call
+# (the app's computer-use runtime, as on the machine these fixtures were read from; its other settings left out).
+[mcp_servers.node_repl]
+command = "/opt/codex-app-fixture/resources/cua_node/bin/node_repl"

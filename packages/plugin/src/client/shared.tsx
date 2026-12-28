@@ -1,9 +1,8 @@
 /**
- * What the screens share: the overview's shapes as the Host sends them, the
- * translation function, plain-language verdicts and part rows.
+ * What the pages share: the overview's shapes as the Host sends them, the
+ * translation function, plain-language verdicts and a part's reasons.
  * @module @kirkchinese/harness-forge/client
  */
-import type { ReactNode } from 'react'
 import type zh from './locale/zh.json'
 import { useText } from './paths.js'
 
@@ -15,12 +14,17 @@ export function fill(text: string, values: Record<string, string | number>): str
   return text.replace(/\{(\w+)\}/gu, (whole, key: string) => (key in values ? String(values[key]) : whole))
 }
 
+/** "a, b and c", in the interface language. */
+export function joinAnd(list: readonly string[], t: TFn): string {
+  return list.length < 2 ? list.join('') : `${list.slice(0, -1).join(t('listSeparator'))}${t('listAnd')}${list[list.length - 1]!}`
+}
+
 export function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause)
 }
 
 export type PartState = 'works' | 'partial' | 'needs-port' | 'unsupported' | 'failed' | 'inactive' | 'off' | 'provided' | 'needs-settings' | 'needs-configuration'
-export type ReasonCode = 'events-never-raised' | 'cannot-block' | 'handlers-inert' | 'output-style' | 'experimental-runtime' | 'no-equivalent-ui' | 'not-mapped' | 'hosted-connector' | 'unknown-transport' | 'disabled-in-plugin' | 'disabled-in-config' | 'disabled-in-claude-code' | 'needs-chatgpt-sign-in' | 'run-failed' | 'setup-failed' | 'unreadable' | 'folder-gone' | 'not-followed' | 'row-off' | 'needs-own-settings' | 'hook-server-missing' | 'skill-needs-own-settings' | 'skill-server-missing' | 'host-only-tool' | 'mentions-tools' | 'needs-configuration' | 'other' | 'no-url' | 'no-command' | 'user-config-undeclared'
+export type ReasonCode = 'events-never-raised' | 'cannot-block' | 'handlers-inert' | 'output-style' | 'experimental-runtime' | 'no-equivalent-ui' | 'not-mapped' | 'hosted-connector' | 'unknown-transport' | 'disabled-in-plugin' | 'disabled-in-config' | 'disabled-in-claude-code' | 'needs-chatgpt-sign-in' | 'run-failed' | 'setup-failed' | 'unreadable' | 'folder-gone' | 'not-followed' | 'row-off' | 'needs-own-settings' | 'hook-server-missing' | 'skill-needs-own-settings' | 'skill-server-missing' | 'host-only-tool' | 'mentions-tools' | 'needs-configuration' | 'other' | 'no-url' | 'no-command' | 'user-config-undeclared' | 'user-config-shell-form' | 'app-only' | 'needs-capability' | 'tool-call-failed'
 /** A dialect id: `claude-code`, `codex`, `opencode`, or a common format such as `agent-skills`. */
 export type Source = string
 
@@ -33,6 +37,8 @@ export interface PartReason {
   readonly detail: string
   readonly settings?: { readonly harness: Source; readonly file: string }
   readonly harness?: Source
+  /** The tool whose last call failed (`tool-call-failed`). */
+  readonly tool?: string
 }
 
 export interface Part {
@@ -46,9 +52,22 @@ export interface Part {
   readonly notes?: readonly PartReason[]
   readonly portGap?: string
   readonly adapter?: string
-  readonly providedBy?: { readonly name: string; readonly adapter?: string }
+  /** Another part serves this one: a settings entry a plugin supplies, or (`sameAs`) another copy of the same part. */
+  readonly providedBy?: { readonly name: string; readonly adapter?: string; readonly sameAs?: SameAs }
+  /** What it needs from DSH, and who provides that here (absent: no one). */
+  readonly capability?: string
+  readonly provider?: CapabilityProvider
+  /** A hosted connector: each service's official MCP server, which the person may add in DSH instead. */
+  readonly replacements?: readonly Replacement[]
+  /** An MCP server that only works inside its app: whether the person started it anyway. */
+  readonly startAnyway?: boolean
   /** It acts when a session starts: a session already open keeps what it started with. */
   readonly atStart?: true
+  readonly description?: string
+  /** What a person types to use it: `/commit`. */
+  readonly use?: string
+  /** What it runs or when: a hook's events, a server's command or address. */
+  readonly detail?: string
 }
 
 export interface Item {
@@ -72,6 +91,106 @@ export interface Item {
   readonly updated?: { readonly harness: Source; readonly from?: string; readonly to?: string; readonly at: string }
   /** It declares `userConfig` options: how many, and the required ones with no value yet. */
   readonly config?: { readonly options: number; readonly unset: readonly string[] }
+  readonly description?: string
+  readonly author?: string
+  readonly homepage?: string
+  readonly repository?: string
+  readonly license?: string
+  /** What reading it noted, problems first. */
+  readonly scanNotes?: ReadonlyArray<{ readonly message: string; readonly problem: boolean }>
+  /** The same plugin in several harnesses: every copy, the one used first. */
+  readonly origins?: readonly Origin[]
+  /** Plugins in other harnesses that look like this one but are kept apart. */
+  readonly alike?: ReadonlyArray<{ readonly name: string; readonly source: Source; readonly root: string; readonly version?: string }>
+}
+
+/** Why copies count as one plugin. */
+export type Basis = 'repository' | 'marketplace' | 'content' | 'parts'
+
+/** One copy of a plugin found in several harnesses. */
+export interface Origin {
+  readonly source: Source
+  readonly root: string
+  readonly version?: string
+  /** The copy migrated, or the one Migrate takes. */
+  readonly chosen: boolean
+  /** How many of its parts would work here (one that works in part counts half), of how many. */
+  readonly works: number
+  readonly parts: number
+  readonly basis?: Basis
+  /** The MCP servers DSH names otherwise once this copy takes over from the one migrated, and so their tools. */
+  readonly renamedServers?: readonly ServerRename[]
+}
+
+/** An MCP server's name in DSH before and after a switch or a merge. */
+export interface ServerRename {
+  readonly from: string
+  readonly to: string
+}
+
+/** A data folder no copy uses any more after a switch or a merge: it stays where it is until the person deletes it. */
+export interface DataLeft {
+  readonly pluginId: string
+  readonly source: string
+  readonly path: string
+}
+
+/** The other copy that serves a part (`providedBy.sameAs`): DSH's own skill, or a part of another plugin or settings. */
+export interface SameAs {
+  readonly by: 'dsh' | 'forge'
+  readonly name: string
+  readonly pluginId?: string
+  readonly componentId?: string
+  readonly source?: Source
+  readonly path?: string
+}
+
+/** How the person gets a provider that does not run yet. */
+export type ProviderInstall =
+  | { readonly kind: 'setting'; readonly where: string }
+  | { readonly kind: 'npm'; readonly spec: string }
+  | { readonly kind: 'get-plugins'; readonly input: string }
+  /** Harness Forge installs it in one step (`installCapability`). */
+  | { readonly kind: 'forge'; readonly provider: string }
+
+/** Who provides a capability here: in use (`active`), to install or add (`available`), or there and switched off. */
+export interface CapabilityProvider {
+  readonly capability: string
+  readonly by: 'dsh' | 'forge' | 'adapter' | 'plugin'
+  readonly name: string
+  readonly status: 'active' | 'available' | 'off'
+  readonly detail?: string
+  readonly offer?: string
+  readonly install?: ProviderInstall
+  /** An adapter in use that Harness Forge steps back for: Harness Forge provides it again once the adapter is removed. */
+  readonly yields?: true
+}
+
+/** A hosted connector's service, with its official MCP server. */
+export interface Replacement {
+  readonly service: string
+  readonly label: string
+  readonly url: string
+  readonly docs: string
+  readonly provider?: CapabilityProvider
+}
+
+/** A capability some listed plugin needs, with who provides it and the plugins that need it. */
+export interface Capability {
+  readonly id: string
+  readonly state: 'provided' | 'offered' | 'missing'
+  readonly provider?: CapabilityProvider
+  readonly plugins: ReadonlyArray<{ readonly id: string; readonly name: string; readonly installed: boolean; readonly parts: readonly string[] }>
+  /** Fill with AI can write one adapter for all of them. */
+  readonly portable: boolean
+}
+
+/** A plugin an older Harness Forge migrated from several harnesses, offered to be merged into `keep`. */
+export interface MergeOffer {
+  readonly name: string
+  readonly basis: Basis
+  readonly keep: { readonly id: string; readonly source: Source; readonly version?: string }
+  readonly remove: ReadonlyArray<{ readonly id: string; readonly source: Source; readonly version?: string; readonly shared: number; readonly lost: readonly string[]; readonly renamedServers?: readonly ServerRename[] }>
 }
 
 /** How far applying migrated plugins has got (at startup, or after a harness changed some). */
@@ -106,23 +225,13 @@ const HARNESS_NAMES: Readonly<Record<string, string>> = {
   'agent-plugins': 'Agent Plugins',
   'agent-skills': 'Agent Skills',
   'gemini-cli': 'Gemini CLI',
+  cursor: 'Cursor',
+  'copilot-cli': 'GitHub Copilot CLI',
+  'kimi-code': 'Kimi Code',
 }
 
 export function harnessName(source: Source): string {
   return HARNESS_NAMES[source] ?? source
-}
-
-export const STATE_COLOR: Record<PartState, string> = {
-  works: 'var(--dsw-alias-state-success-primary)',
-  partial: 'var(--dsw-alias-state-warn-primary)',
-  'needs-port': 'var(--dsw-alias-state-business-primary)',
-  unsupported: 'var(--dsw-alias-label-tertiary)',
-  failed: 'var(--dsw-alias-state-error-primary)',
-  inactive: 'var(--dsw-alias-label-tertiary)',
-  off: 'var(--dsw-alias-label-tertiary)',
-  provided: 'var(--dsw-alias-label-tertiary)',
-  'needs-settings': 'var(--dsw-alias-state-warn-primary)',
-  'needs-configuration': 'var(--dsw-alias-state-warn-primary)',
 }
 
 export const STATE_LABEL: Record<PartState, Key> = {
@@ -140,16 +249,26 @@ export const STATE_LABEL: Record<PartState, Key> = {
 
 /** Reasons for parts a dialect reports without mounting them. Other kinds keep the generic label. */
 const UNMAPPED_REASONS = new Map<string, Key>([
-  ['gemini-command', 'reasonGeminiCommand'],
-  ['gemini-agent', 'reasonGeminiAgent'],
+  ['gemini-remote-agent', 'reasonGeminiRemoteAgent'],
   ['gemini-policy', 'reasonGeminiPolicy'],
   ['gemini-hooks', 'reasonGeminiHooks'],
-  ['gemini-context', 'reasonGeminiContext'],
   ['gemini-settings', 'reasonGeminiSettings'],
   ['gemini-themes', 'reasonGeminiThemes'],
   ['gemini-tools', 'reasonGeminiTools'],
   ['gemini-plan', 'reasonGeminiPlan'],
   ['gemini-migration', 'reasonGeminiMigration'],
+  ['cursor-rule', 'reasonCursorRule'],
+  ['cursor-hooks', 'reasonCursorHooks'],
+  ['cursor-variables', 'reasonCursorVariables'],
+  ['copilot-hooks', 'reasonCopilotHooks'],
+  ['copilot-extensions', 'reasonCopilotExtensions'],
+  ['copilot-rule', 'reasonCopilotRule'],
+  ['copilot-instructions', 'reasonCopilotInstructions'],
+  ['kimi-hooks', 'reasonKimiHooks'],
+  ['kimi-system-prompt', 'reasonKimiSystemPrompt'],
+  ['kimi-session-start', 'reasonKimiSessionStart'],
+  ['kimi-skill-instructions', 'reasonKimiSkillInstructions'],
+  ['opencode-project-instructions', 'reasonOpenCodeProjectInstructions'],
 ])
 
 export const REASON_LABEL: Record<ReasonCode, Key | undefined> = {
@@ -169,6 +288,7 @@ export const REASON_LABEL: Record<ReasonCode, Key | undefined> = {
   'no-url': 'reasonNoUrl',
   'no-command': 'reasonNoCommand',
   'user-config-undeclared': 'reasonUserConfigUndeclared',
+  'user-config-shell-form': 'reasonUserConfigShellForm',
   'run-failed': 'reasonRunFailed',
   'setup-failed': 'reasonSetupFailed',
   unreadable: 'reasonUnreadable',
@@ -182,6 +302,9 @@ export const REASON_LABEL: Record<ReasonCode, Key | undefined> = {
   'host-only-tool': 'reasonHostOnlyTool',
   'mentions-tools': 'noteMentionsTools',
   'needs-configuration': 'reasonNeedsConfiguration',
+  'app-only': 'reasonAppOnly',
+  'needs-capability': 'reasonNeedsCapability',
+  'tool-call-failed': 'noteToolCallFailed',
   other: undefined,
 }
 
@@ -195,6 +318,8 @@ const KIND_LABEL: Record<string, Key> = {
   ui: 'kindUi',
   settings: 'kindSettings',
   other: 'kindOther',
+  // A language server held back until its workspace is trusted (the trust banner).
+  lsp: 'kindLsp',
 }
 
 /** The Harness Forge rows by the name the Host gives them. */
@@ -209,6 +334,8 @@ export const ROW_TITLE: Record<string, Key> = {
   sessions: 'rowSessions',
   context: 'rowContext',
   porter: 'rowPorter',
+  statusline: 'rowStatusline',
+  lsp: 'rowLsp',
 }
 
 export function kindLabel(kind: string, t: TFn): string {
@@ -286,38 +413,55 @@ export function verdictOf(item: Item): { verdict: Verdict; works: number; total:
   return { verdict, works, total }
 }
 
-const VERDICT_COLOR: Record<Verdict, string> = {
-  works: STATE_COLOR.works,
-  partly: STATE_COLOR.partial,
-  none: 'var(--dsw-alias-label-tertiary)',
+/** Reasons whose specifics are worded into the sentence rather than shown after it. */
+const SENTENCE_REASONS: ReadonlySet<ReasonCode> = new Set(['needs-own-settings', 'hook-server-missing', 'skill-needs-own-settings', 'skill-server-missing', 'host-only-tool', 'mentions-tools', 'app-only', 'needs-capability'])
+
+const CAPABILITY_NAME: Readonly<Record<string, Key>> = {
+  'status-line': 'capabilityStatusLine',
+  'code-intelligence': 'capabilityCodeIntelligence',
+  'tool-names': 'capabilityToolNames',
+  'computer-use': 'capabilityComputerUse',
+  'browser-control': 'capabilityBrowserControl',
+  'hosted-connector': 'capabilityHostedConnector',
 }
 
-/** The item's verdict in words with a bar of works / partly / not. */
-export function VerdictBar({ item, t }: { item: Item; t: TFn }): JSX.Element {
-  const { verdict, works, total } = verdictOf(item)
-  const parts = counted(item)
-  const partly = parts.filter(part => part.state === 'partial').length
-  const label = verdict === 'works' ? t('verdictWorks') : verdict === 'partly' ? t('verdictPartly') : t('verdictNone')
-  const title = verdict === 'works' ? t('verdictWorksDetail') : verdict === 'partly' ? fill(t('verdictPartlyDetail'), { works, total }) : t('verdictNoneDetail')
-  const width = (n: number): string => `${total === 0 ? 0 : (n / total) * 100}%`
+/** A capability's name; one only an adapter knows is shown by its id. */
+export function capabilityName(id: string, t: TFn): string {
+  const key = CAPABILITY_NAME[id]
+  return key !== undefined ? t(key) : id
+}
+
+/** Whether a record id is the person's own settings of a harness (`claude-code:user`) rather than a plugin. */
+const isOwnSettings = (pluginId: string | undefined): boolean => pluginId?.endsWith(':user') === true
+
+/**
+ * Why another copy serves a part, and what happens if it goes: DSH's own skill, the same skill or server of another
+ * plugin or of the person's settings, or (`installed` false) the copy that will serve it once migrated.
+ */
+function SameAsLine({ part, sameAs, installed, t }: { part: Pick<Part, 'kind'>; sameAs: SameAs; installed: boolean; t: TFn }): JSX.Element {
+  const shown = useText()
+  const harness = harnessName(sameAs.source ?? '')
+  const server = part.kind === 'mcp'
+  const text = sameAs.by === 'dsh'
+    ? fill(t('sameAsDsh'), { path: shown(sameAs.path ?? sameAs.name) })
+    : !installed
+      ? fill(t('sameAsLater'), { name: sameAs.name, harness })
+      : isOwnSettings(sameAs.pluginId)
+        ? fill(t(server ? 'sameAsOwnServer' : 'sameAsOwnSkill'), { harness })
+        : fill(t(server ? 'sameAsServer' : 'sameAsSkill'), { name: sameAs.name, harness })
   return (
-    <div className="hf-verdict" title={title}>
-      <span className="hf-verdict-label"><span className="hf-dot" style={{ background: VERDICT_COLOR[verdict] }} />{label}</span>
-      <span className="hf-bar" aria-hidden>
-        <span style={{ width: width(works), background: STATE_COLOR.works }} />
-        <span style={{ width: width(partly), background: STATE_COLOR.partial }} />
-      </span>
-    </div>
+    <>
+      <div className="hf-reason">{text}</div>
+      {sameAs.by === 'dsh' ? null : <div className="hf-reason hf-faint">{t('sameAsHint')}</div>}
+    </>
   )
 }
 
-/** Reasons whose specifics are worded into the sentence rather than shown after it. */
-const SENTENCE_REASONS: ReadonlySet<ReasonCode> = new Set(['needs-own-settings', 'hook-server-missing', 'skill-needs-own-settings', 'skill-server-missing', 'host-only-tool', 'mentions-tools'])
-
 /** A part's reasons in words, with the specifics in small monospace; then its notes. */
-export function Reasons({ part, t }: { part: Pick<Part, 'reasons'> & Partial<Pick<Part, 'providedBy' | 'notes'>>; t: TFn }): JSX.Element | null {
+export function Reasons({ part, t, installed = true }: { part: Pick<Part, 'reasons'> & Partial<Pick<Part, 'providedBy' | 'notes' | 'kind'>>; t: TFn; installed?: boolean }): JSX.Element | null {
   const shown = useText()
   const provider = part.providedBy
+  if (provider?.sameAs !== undefined) return <SameAsLine part={{ kind: part.kind ?? 'skill' }} sameAs={provider.sameAs} installed={installed} t={t} />
   if (provider !== undefined) return (
     <div className="hf-reason">
       {fill(t('providedBy'), { name: provider.name })}
@@ -332,10 +476,16 @@ export function Reasons({ part, t }: { part: Pick<Part, 'reasons'> & Partial<Pic
         const unmapped = reason.code === 'not-mapped' ? UNMAPPED_REASONS.get(reason.detail) : undefined
         if (unmapped !== undefined) return <div key={index} className="hf-reason">{t(unmapped)}</div>
         const lead = REASON_LABEL[reason.code]
+        // One failed call says nothing about the part: a quiet note naming the tool, with what it answered.
+        if (reason.code === 'tool-call-failed') return (
+          <div key={index} className="hf-reason hf-faint">
+            {fill(t('noteToolCallFailed'), { tool: reason.tool ?? '' })}{reason.detail.length > 0 ? <> <span className="hf-code">{shown(reason.detail)}</span></> : null}
+          </div>
+        )
         // A server or tool is worded into the sentence, with the harness and the file of the settings providing it.
         if (lead !== undefined && SENTENCE_REASONS.has(reason.code)) {
           const harness = harnessName(reason.settings?.harness ?? reason.harness ?? '')
-          return <div key={index} className={reason.code === 'mentions-tools' ? 'hf-reason hf-muted' : 'hf-reason'}>{fill(t(lead), { server: reason.detail, tool: reason.detail, tools: reason.detail, harness, file: shown(reason.settings?.file ?? '') })}</div>
+          return <div key={index} className={reason.code === 'mentions-tools' ? 'hf-reason hf-faint' : 'hf-reason'}>{fill(t(lead), { server: reason.detail, tool: reason.detail, tools: reason.detail, capability: capabilityName(reason.detail, t).toLowerCase(), harness, file: shown(reason.settings?.file ?? '') })}</div>
         }
         // A row-off detail names the row, which the screens word themselves; a not-followed one the harness, worded here.
         const detail = reason.code === 'row-off' || reason.code === 'not-followed' ? '' : shown(reason.detail)
@@ -350,24 +500,7 @@ export function Reasons({ part, t }: { part: Pick<Part, 'reasons'> & Partial<Pic
   )
 }
 
-export function StateLabel({ state, t }: { state: PartState; t: TFn }): JSX.Element {
-  return <span className="hf-part-state"><span className="hf-dot" style={{ background: STATE_COLOR[state] }} />{t(STATE_LABEL[state])}</span>
-}
-
-export function Chevron({ open }: { open: boolean }): JSX.Element {
-  return (
-    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden style={{ flex: 'none', transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 120ms', opacity: 0.6 }}>
-      <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
-
 /** An item's display name: the person's own settings, or the plugin name. */
 export function itemName(item: Item, t: TFn): string {
   return item.own ? t('ownSettings') : item.name
-}
-
-export function Notice({ kind = 'ok', children }: { kind?: 'ok' | 'error'; children: ReactNode }): JSX.Element {
-  const shown = useText()
-  return <div className="hf-notice" data-kind={kind} role={kind === 'error' ? 'alert' : 'status'}>{typeof children === 'string' ? shown(children) : children}</div>
 }

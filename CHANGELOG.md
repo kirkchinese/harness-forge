@@ -2,6 +2,52 @@
 
 All notable changes to Harness Forge are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.7.0 - 2026-12-28
+
+Three more harnesses, a new page, and one answer for what plugins expect their host to have: a status line, language servers and the names of its tools now come from Harness Forge once, for every plugin that needs them. A plugin you use in several harnesses is imported once. Runs on DSH 0.2.2-rc.3 through 0.4.0-rc.1.
+
+Updating from 0.6.5 keeps your migrated plugins, the parts you switched off, your options, trusted folders and plugin folders. If you go back to 0.6.5, Gemini CLI extensions you installed by their folder pause until 0.7 is installed again, and a switched-off OpenCode part whose name another part has is on again.
+
+### Added
+
+- **Cursor, GitHub Copilot CLI and Kimi Code plugins.** Their skills, commands, agents and MCP servers run in DSH, each read by its own harness's layout and variables; what DSH has no place for (rules, hooks, dashboard variables, …) is listed as a gap. Closes [#9](https://github.com/kirkchinese/harness-forge/issues/9), [#10](https://github.com/kirkchinese/harness-forge/issues/10) and [#11](https://github.com/kirkchinese/harness-forge/issues/11).
+- **Plugins are found where each harness installs them.** The folders of Cursor, Copilot CLI, Kimi Code and Gemini CLI are searched too, and **Your own settings** now also exist for them and for OpenCode: the MCP servers, agents, commands and skills in your user configuration. Settings saved by an earlier version get the new folders; one you removed stays removed.
+- **Get plugins opens Cursor's and Copilot CLI's marketplaces.** Cursor's official one (`cursor/plugins`, about 500 plugins) and GitHub's `awesome-copilot` and `copilot-plugins` are listed ready to open. A repository with the marketplace files of several harnesses is one marketplace, each plugin read as its own file's harness; what you installed from a Claude Code or Codex marketplace stays the same plugin. Kimi Code's catalogues open when you paste their URL.
+- **Instructions other harnesses add to every session.** A Gemini CLI extension's `GEMINI.md`, a Kimi Code plugin's `systemPrompt`, Cursor rules that always apply, and your own global instructions of Gemini CLI, Kimi Code, Copilot CLI and OpenCode reach DSH's system prompt, each as a part with its switch and size. The same text is added once, and never when DSH loads it itself.
+- **Gemini CLI commands and agents.** TOML commands run with `{{args}}`, `!{…}` and `@{…}`; agents run with their tool lists read as DSH's tools.
+- **The same plugin in several harnesses is imported once.** Two copies count as one only on strong evidence: the same repository or marketplace entry, the same files, or almost all parts equal. The copy with the most parts that work here is used, and you can choose another; your options, the parts you switched off, the names of its commands and its data folder stay. The same skill or MCP server is not added twice either. Plugins an earlier version migrated twice are offered to be merged, and when one harness uninstalls a plugin, the copy of another goes on.
+- **Status line.** The status line of your Claude Code settings, or of a plugin such as claude-hud, shows under the message box, with the session's JSON on its stdin as Claude Code gives it. An adapter that already draws one keeps it. Switch: **Settings → Status line**.
+- **Language servers.** The LSP servers of Claude Code plugins run when their file types are used: the model gets the `LSP` tool (definitions, references, symbols, call hierarchy, diagnostics) and the new errors and warnings of each edit. A server whose program is not installed says how to install it. Servers start only in folders you trust, as project hooks do.
+- **Capabilities**, which replaces the Gaps page: what your plugins need from their host (a status line, code intelligence, computer use, a browser, an online service), who provides each here, and the one thing to do about it. One provider serves every plugin; the parts that need an adapter of their own follow. **Fill with AI** and `harness_verify_port` work per capability, and no adapter is written for one that already has a provider.
+- **Browser control and, on Linux, computer use, added in one step.** Harness Forge installs DeepSeek's own experimental providers for the DSH you run, after you agree to what they can do: Chrome DevTools with a headless browser per session, and Cua Driver for the windows of an X11 desktop, in a process of its own. Every plugin that needs one uses it; **Remove** takes it out again. A provider installed for an older DSH says so and is replaced with one press. On macOS and Windows, computer use is DSH's own.
+- **Names of tools.** A migrated skill, command or agent that names Claude Code, Codex or Gemini CLI tools gets a short note when it loads, with DSH's names for them and which ones DSH does not have.
+- **A new page.** Two panes as in DSH's own Plugins page: a searchable list, an overview of what needs you, and a page per plugin that says what each part does, how to use it and why something does not work. **Get plugins** has search and categories in a marketplace, and installs are confirmed in a dialog. Several sessions can be imported at once. Plugin folders are added and removed in place. **Diagnostics** has a report to copy, without home folders or secrets. Closes [#14](https://github.com/kirkchinese/harness-forge/issues/14).
+
+### Changed
+
+- **MCP servers without `cwd` run in the workspace** for Claude Code, Codex, Gemini CLI and OpenCode, where those harnesses start them; they ran in the plugin's folder. For your own and your plugins' servers that is the folder DSH was started in while you trust it, otherwise your home folder. Agent Plugins, Cursor and Copilot CLI servers keep the plugin's folder, as their specification says. ([Where a local MCP server runs](docs/user/compatibility.md#where-a-local-mcp-server-runs))
+- **Servers that only work inside their app are not started.** Codex's browser and computer-use runtime refuses every caller but the Codex app; its parts say so. You can still start one with **Start anyway**.
+- **One failed tool call no longer marks a server as failed.** The part keeps working and notes the last error. Only the same error twice in a row counts, and wrong arguments from the model never do.
+- **An agent with a tool list runs on DSH's native tools**, also where DSH's default preset is `ptc`: a `run_code` program could reach files past the list. An agent without one runs as before.
+- **Hooks follow Claude Code more closely.** A hook that prints `{"async": true}` goes to the background at once ([#20](https://github.com/kirkchinese/harness-forge/issues/20)). `Interrupt` hooks match on `source`, get `reason`, and run to their own timeout. An `mcp_tool` hook honours `onFailure`. A `prompt` or `agent` hook whose model gives no usable answer no longer blocks the action.
+
+### Fixed
+
+- **Migrated plugins could be forgotten.** When the ledger could not be written at the moment Harness Forge stopped (a profile reload, an update), or a run ended just then, a later write could leave it empty. The last write now waits for the file, and nothing is written after it.
+- **Imported sessions on DSH 0.4** are placed in the workspace of their folder again.
+- **A shell-form hook that uses `${user_config.*}`** is reported when the plugin is read, not when the hook fails ([#22](https://github.com/kirkchinese/harness-forge/issues/22)); its other handlers run.
+- **Six hook events were reported as never raised** though their hooks ran: `CwdChanged`, `FileChanged`, `PostToolBatch`, `Interrupt`, `PreModelRequest` and `PostModelRequest`.
+- **Hooks that only watch no longer mark a plugin as partly working**: `Notification`, `StopFailure` and Claude Code's `PostCompact` hooks decide nothing in Claude Code either. `PreCompact` hooks, which cannot hold back a compaction in DSH, still do.
+- **The `path` of a `github` source** in a marketplace is the plugin's folder in that repository. It was ignored, and the repository's root was read.
+- **A failed background hook is shown** on its part instead of being dropped, and a watched folder that disappears no longer ends DSH.
+- **Two DSH processes on one profile** no longer make each other's save of the ledger or the settings fail. A ledger that can't be written for a while is said in Diagnostics, not only tried again in silence.
+- **OpenCode plugins whose `package.json` names workspaces** the package does not hold (`@tarquinen/opencode-dcp` does) get their dependencies; Bun stopped on "Workspace not found".
+- **OpenCode parts that share a name** keep their names when the plugin's folder moves; what you switched off in 0.6 stays off.
+- **A mod that hooks `tool.call`** (Claude Security) no longer turns other tools' results into JSON.
+- **Get plugins behind a proxy with IPv6 fake IPs** (mihomo, sing-box) fetches again, or says which setting to change ([#6](https://github.com/kirkchinese/harness-forge/issues/6)).
+- **Windows: a program installed with npm** is found as its `.cmd` file, not as the shell script npm puts beside it, which Windows cannot start. It affected MCP servers that go through the capability catalog.
+- **The page in the light theme**: hover and selection were white on white.
+
 ## 0.6.5 - 2026-12-20
 
 Gemini CLI extensions, the first harness contributed from outside, and fixes for DSH 0.3.0-rc.4.

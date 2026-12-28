@@ -176,7 +176,7 @@ describe('source helpers', () => {
   })
 
   it('lists only documented default marketplaces, each with its documentation', () => {
-    expect(DEFAULT_MARKETPLACES.map(item => item.input)).toEqual(['anthropics/claude-plugins-official', 'anthropics/claude-plugins-community', 'anthropics/skills', 'anthropics/knowledge-work-plugins', 'openai/plugins'])
-    for (const item of DEFAULT_MARKETPLACES) expect(item.docs).toMatch(/^https:\/\/(code\.claude\.com|developers\.openai\.com)\//u)
+    expect(DEFAULT_MARKETPLACES.map(item => item.input)).toEqual(['anthropics/claude-plugins-official', 'anthropics/claude-plugins-community', 'anthropics/skills', 'anthropics/knowledge-work-plugins', 'openai/plugins', 'cursor/plugins', 'github/awesome-copilot#marketplace', 'github/copilot-plugins'])
+    for (const item of DEFAULT_MARKETPLACES) expect(item.docs).toMatch(/^https:\/\/(code\.claude\.com|developers\.openai\.com|github\.com\/cursor\/plugins|docs\.github\.com\/en\/copilot)(\/|$)/u)
   })
 })

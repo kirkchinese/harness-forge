@@ -22,7 +22,7 @@
  * @module @kirkchinese/harness-forge
  */
 import { isAbsolute, relative, resolve } from 'node:path'
-import { conditionMatches, isFileCall, realPathOf, redirectFiles, shellOf, type RedirectFile } from './condition.js'
+import { callPath, conditionMatches, isFileCall, realPathOf, redirectFiles, shellOf, type RedirectFile } from './condition.js'
 import { Glob, wildcard } from './glob.js'
 import { shellCommands } from './shell-commands.js'
 import { isShellTool, type ForeignTool } from './vocabulary.js'
@@ -89,7 +89,7 @@ function callVerdict(rules: PermissionRuleSet, tool: ForeignTool, cwd: string, i
     const allow = allowMatch(allowRules, tool, cwd)
     return allow === undefined ? undefined : { kind: 'allow', rule: allow.text }
   }
-  const target = resolve(cwd, String(tool.input['file_path'] ?? tool.input['path']))
+  const target = resolve(cwd, String(callPath(tool)))
   const approved = (path: 'spelled' | 'real'): string | undefined => {
     const within = path === 'spelled' ? inside(cwd, target) : inside(realPathOf(resolve(cwd), cwd), realPathOf(target, cwd))
     return insideApproves && within ? INSIDE_WORKING_DIRECTORY : allowMatch(allowRules, tool, cwd, path)?.text

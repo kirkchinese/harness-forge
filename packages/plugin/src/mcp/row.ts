@@ -6,7 +6,7 @@
  */
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { HarnessError } from '@kirkchinese/harness-forge-core'
+import { appBinding, HarnessError } from '@kirkchinese/harness-forge-core'
 import { dshToolDefinitions, onDsh } from '../dsh/host.js'
 import type { Disposer, McpApi, McpToolVerdict, Mounter, MountScope } from '../forge/contract.js'
 import { FORGE_SERVICE, type HarnessForge } from '../forge/service.js'
@@ -17,6 +17,7 @@ import { foreignServerName, mcpServerName, mcpVariablesOf, mountMcp, servedByCat
 import { mcpToolPolicy, type McpToolPolicy } from './policy.js'
 import { messageOf } from '../shared/util.js'
 import { mounted, Parts, rowEffect } from '../forge/row.js'
+import { callFailure } from '../forge/repeated.js'
 
 export const name = 'harness-forge-mcp'
 export const inject = [FORGE_SERVICE]
@@ -48,6 +49,48 @@ interface ServerEntry {
   readonly declaredName: string
   /** Declared in the user's own configuration (config.toml, the user `.mcp.json`), which every plugin's hooks may name. */
   readonly userLevel: boolean
+  /** It only works inside its app (`appBinding`) and was started anyway: its in-band refusal is a failure. */
+  readonly appBound?: true
+}
+
+/**
+ * What the Codex app's runtime answers, as the text of a result it does not mark as an error, to every browser action
+ * of a caller that is not one of the app's turns (seen in DSH on 2026-12-27). Read only from a server bound to that app.
+ */
+export const APP_ACCESS_REFUSAL = 'Cannot verify browser access without the current turn'
+
+/**
+ * What one tool call says about its server's part: an error result is a failed call, in its message (said to be about
+ * its arguments when DSH's code says so, `callFailure`); a server bound to its app, started anyway, that answers with
+ * the app's refusal in a result it does not mark as an error failed too, in those words; anything else is a call that
+ * returned. Whether a failed call fails the part is the ledger's to say (`forge/repeated.ts`).
+ */
+export function toolEvidence(server: { readonly appBound?: true }, result: ToolOutcome, viaCatalog = false): { readonly ok: boolean; readonly detail: string } {
+  if (result.isError) return { ok: false, detail: callFailure(result.error) }
+  if (server.appBound === true && resultText(result).includes(APP_ACCESS_REFUSAL)) return { ok: false, detail: APP_ACCESS_REFUSAL }
+  return { ok: true, detail: `tool call returned${viaCatalog ? ' through the capability catalog' : ''}` }
+}
+
+/** A tool call's outcome as `tools/post-execute` gives it: DSH's code of a failure is in `error.info`. */
+interface ToolOutcome {
+  readonly isError: boolean
+  readonly error?: { readonly message?: string; readonly info?: { readonly code?: string } }
+  readonly value?: unknown
+  readonly text?: unknown
+}
+
+/** The text of a tool's result, as far as its value carries text. */
+function resultText(result: { readonly value?: unknown; readonly text?: unknown }): string {
+  const texts: string[] = []
+  const collect = (value: unknown, depth: number): void => {
+    if (depth > 3 || value === null || value === undefined) return
+    if (typeof value === 'string') texts.push(value)
+    else if (Array.isArray(value)) for (const item of value) collect(item, depth + 1)
+    else if (typeof value === 'object') for (const key of ['text', 'content', 'output', 'stdout']) collect((value as Record<string, unknown>)[key], depth + 1)
+  }
+  collect(result.text, 0)
+  collect(result.value, 0)
+  return texts.join('\n')
 }
 
 /** Claude Code's scoped hook server name `plugin:<plugin>:<server>`. */
@@ -151,7 +194,7 @@ export function startMcp(ctx: Context, forge: HarnessForge): Disposer {
       if (component.kind !== 'mcp') throw new HarnessError('component-failed', `action expects MCP: ${component.id}`)
       const serverName = mcpServerName(foreignServerName(plugin, component.name))
       // A session's project servers stay in its own context; the catalog is process-wide.
-      const vars = mcpVariablesOf(plugin, dataDir, forge.settings.env(), userConfig ?? forge.userConfigValues(plugin))
+      const vars = mcpVariablesOf(plugin, dataDir, forge.settings.env(), userConfig ?? forge.userConfigValues(plugin), dir => forge.projects.trust.state(dir))
       const policy = mcpToolPolicy(component, serverName)
       const options = { catalog: scope.sessionId === undefined }
       const entry = (route: ServerEntry['route']): ServerEntry => ({
@@ -162,6 +205,7 @@ export function startMcp(ctx: Context, forge: HarnessForge): Disposer {
         pluginName: plugin.name,
         declaredName: component.declaredName ?? component.name,
         userLevel: plugin.manifest?.['scope'] === 'user',
+        ...(appBinding(component, process.env) !== undefined ? { appBound: true as const } : {}),
         ...(scope.sessionId !== undefined ? { sessionId: scope.sessionId } : {}),
         ...(policy !== undefined ? { policy } : {}),
       })
@@ -257,10 +301,11 @@ export function startMcp(ctx: Context, forge: HarnessForge): Disposer {
     if (decided.kind === 'deny' && target !== undefined) refused.add(exec)
     return verdict?.kind === 'ask' && decided.kind === 'allow' ? { kind: 'ask', reason: verdict.reason } : decided
   }) as never, { owner: 'mcp', prepend: true }))
-  parts.add('tool evidence', () => onDsh(ctx, 'tools/post-execute', ((exec: ToolCall, result: { isError: boolean; error?: { message?: string } }, next: () => unknown) => {
+  parts.add('tool evidence', () => onDsh(ctx, 'tools/post-execute', ((exec: ToolCall, result: ToolOutcome, next: () => unknown) => {
     const target = targetOf(exec)
     if (target !== undefined && !refused.has(exec)) {
-      forge.observe(target.server.componentId, `tool:${target.toolName}`, !result.isError, result.isError ? result.error?.message ?? 'tool call failed' : `tool call returned${target.toolName !== exec.name ? ' through the capability catalog' : ''}`)
+      const { ok, detail } = toolEvidence(target.server, result, target.toolName !== exec.name)
+      forge.observe(target.server.componentId, `tool:${target.toolName}`, ok, detail)
     }
     return next()
   }) as never, { owner: 'mcp' }))

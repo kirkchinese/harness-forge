@@ -308,6 +308,19 @@ describe('installing through the ledger and its rows', () => {
     expect(gaps.some(gap => gap.kind === 'unsupported-handler' && gap.summary.includes('websocket') && !gap.summary.includes('http'))).toBe(true)
   })
 
+  it('does not call the events the broker raises never raised', async () => {
+    // Each of these has a seam in the broker (the table in `hooks/broker.ts`); Interrupt, PreModelRequest and
+    // PostModelRequest are Codex's (https://developers.openai.com/codex/hooks), Interrupt Claude Code's too.
+    const raised = ['CwdChanged', 'FileChanged', 'PostToolBatch', 'Interrupt', 'PreModelRequest', 'PostModelRequest']
+    const root = tempRoot()
+    const pluginRoot = claudePlugin(root, 'raised-demo', {
+      'hooks/hooks.json': JSON.stringify({ hooks: Object.fromEntries(raised.map(event => [event, [{ hooks: [{ type: 'command', command: 'echo ran' }] }]])) }),
+    })
+    const service = new TestHarness(host, join(root, 'state.json'), join(root, 'data'))
+    await service.install(pluginRoot, 'claude-code')
+    expect((service.list()[0]?.compat?.gaps ?? []).filter(gap => gap.kind === 'unsupported-event')).toEqual([])
+  })
+
   it('builds a capability catalog and flags an over-budget context', async () => {
     const root = tempRoot()
     const pluginRoot = claudePlugin(root, 'catalog-demo', { 'skills/one/SKILL.md': '---\nname: one\ndescription: One\n---\n\nOne.\n' })

@@ -7,13 +7,18 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "e2e": "node src/main.ts"
+    "e2e": "node src/main.ts",
+    "ui": "node src/ui-lab.ts",
+    "computer-use": "node src/computer-use.ts",
+    "live": "node src/live.ts",
+    "lsp:live": "node src/lsp-live.ts"
   },
   "dependencies": {
     "yaml": "^2.8.1"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
+    "playwright-core": "1.65.0",
     "typescript": "^5.9.3",
     "vitest": "^4.0.18"
   },

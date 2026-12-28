@@ -38,8 +38,29 @@ export function portPrompt(input: PortPromptInput): string {
   const { plugin, component } = input
   const packageName = adapterPackageName(plugin, component)
   const verifyArgs = JSON.stringify({ pluginId: plugin.id, componentId: component.id })
+  return protocolAndBrief(`port the part "${component.name}" of ${plugin.name} to DSH as a local adapter plugin \`${packageName}\``, packageName, verifyArgs, input.brief, input.language)
+}
+
+/** What a capability's prompt is written for. */
+export interface CapabilityPromptInput {
+  readonly capability: string
+  /** The capability's name, as the brief calls it. */
+  readonly title: string
+  readonly packageName: string
+  /** The capability's brief (`capabilityBrief`), appended after the protocol. */
+  readonly brief: string
+  readonly language?: string
+}
+
+/** The protocol and a capability's brief: one adapter for every plugin that needs it. */
+export function capabilityPrompt(input: CapabilityPromptInput): string {
+  return protocolAndBrief(`provide ${input.title} (capability \`${input.capability}\`) in DSH, for every plugin that needs it, as ONE local adapter plugin \`${input.packageName}\``, input.packageName, JSON.stringify({ capability: input.capability }), input.brief, input.language)
+}
+
+/** The protocol, the same for a part and for a capability, then the brief. */
+function protocolAndBrief(task: string, packageName: string, verifyArgs: string, brief: string, language: string | undefined): string {
   const protocol = [
-    `You are in DSH's creation mode. Harness Forge asks you to port the part "${component.name}" of ${plugin.name} to DSH as a local adapter plugin \`${packageName}\`. The brief below has the facts; this is how to work. ${languageLine(input.language)}`,
+    `You are in DSH's creation mode. Harness Forge asks you to ${task}. The brief below has the facts; this is how to work. ${languageLine(language)}`,
     '',
     '## Protocol',
     '',
@@ -61,5 +82,5 @@ export function portPrompt(input: PortPromptInput): string {
     '---',
     '',
   ]
-  return `${protocol.join('\n')}\n${input.brief}`
+  return `${protocol.join('\n')}\n${brief}`
 }

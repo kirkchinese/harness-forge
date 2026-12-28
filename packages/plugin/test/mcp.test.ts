@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { McpComponent } from '@kirkchinese/harness-forge-core'
-import { expandVariables, foreignServerName, mcpClientConfig, mcpServerName, mountMcp, pluginDataDir, UnsupportedMcpTransportError, type RemoteMcpHost } from '../src/mcp/mount.js'
+import { expandVariables, foreignServerName, mcpClientConfig, mcpServerName, mcpVariablesOf, mountMcp, pluginDataDir, UnsupportedMcpTransportError, type RemoteMcpHost } from '../src/mcp/mount.js'
 import { McpAuthStore } from '../src/mcp/auth.js'
 // @ts-expect-error -- plain ESM fixture without type declarations
 import { startOAuthMcpServer } from './fixtures/oauth-mcp-server.mjs'
@@ -73,6 +73,57 @@ describe('mcpClientConfig', () => {
     expect(config['env']).toMatchObject({ TOKEN: `${DATA}/token`, CLAUDE_PLUGIN_ROOT: ROOT })
     // The working directory is a resolved path, in this platform's spelling.
     expect(config['cwd']).toBe(join(ROOT, 'work'))
+  })
+
+  // Where a server that sets no `cwd` runs is its own harness's: Claude Code, Codex, Gemini CLI and OpenCode start it in the
+  // workspace (`plugin-environment.ts` says how each is known), Agent Plugins in the plugin root (§9.1); a server that names
+  // one keeps it.
+  describe('a server without cwd', () => {
+    const WORKSPACE = process.platform === 'win32' ? 'C:/work/app' : '/work/app'
+    const at = { ...vars, projectDir: WORKSPACE, runsInProject: () => true }
+    const stdio = (overrides: Partial<McpComponent> = {}): McpComponent => component({ transport: 'stdio', command: 'node', ...overrides })
+
+    it.each(['claude-code', 'codex', 'gemini-cli', 'opencode'] as const)('runs in the workspace for %s', (dialect) => {
+      expect(mcpClientConfig(stdio(), 's', { ...at, dialect })['cwd']).toBe(WORKSPACE)
+    })
+
+    it.each(['agent-plugins', 'cursor', 'copilot-cli', 'kimi-code'] as const)('runs in the plugin root for %s', (dialect) => {
+      expect(mcpClientConfig(stdio(), 's', { ...at, dialect })['cwd']).toBe(ROOT)
+    })
+
+    it('runs in the directory DSH runs in when the project is not given', () => {
+      expect(mcpClientConfig(stdio(), 's', { ...vars, runsInProject: () => true, dialect: 'gemini-cli' })['cwd']).toBe(process.cwd())
+    })
+
+    it('runs in the directory DSH was started in only while Harness Forge trusts it, else in the home folder', () => {
+      // The directory may be any checkout: `python -m server` there runs its `server/`, `npx pkg` its own `pkg`.
+      let trusted = false
+      const asked: string[] = []
+      const trust = (dir: string) => {
+        asked.push(dir)
+        return { trusted, workspace: dir }
+      }
+      const plugin = { root: ROOT, source: 'claude-code' as const, manifest: { name: 'demo' } }
+      const server = mcpVariablesOf(plugin, DATA, undefined, {}, trust)
+      expect(mcpClientConfig(stdio(), 's', server)['cwd']).toBe(homedir())
+      // Asked as it starts: the next start follows a change of trust.
+      trusted = true
+      expect(mcpClientConfig(stdio(), 's', server)['cwd']).toBe(process.cwd())
+      expect(asked).toEqual([process.cwd(), process.cwd()])
+      // Without a trust to ask, never.
+      expect(mcpClientConfig(stdio(), 's', mcpVariablesOf(plugin, DATA))['cwd']).toBe(homedir())
+      // A project's own assets keep their project: their project's trust let them through.
+      trusted = false
+      const project = mcpVariablesOf({ ...plugin, manifest: { name: 'project', scope: 'project', projectRoot: WORKSPACE } }, DATA, undefined, {}, trust)
+      expect(mcpClientConfig(stdio(), 's', project)['cwd']).toBe(WORKSPACE)
+      // A harness that starts it in the plugin root still does.
+      expect(mcpClientConfig(stdio(), 's', { ...server, dialect: 'agent-plugins' })['cwd']).toBe(ROOT)
+    })
+
+    it('keeps a cwd it names, relative to the plugin', () => {
+      expect(mcpClientConfig(stdio({ cwd: '${extensionPath}' }), 's', { ...at, dialect: 'gemini-cli' })['cwd']).toBe(resolve(ROOT))
+      expect(mcpClientConfig(stdio({ cwd: 'work' }), 's', { ...at, dialect: 'codex' })['cwd']).toBe(join(ROOT, 'work'))
+    })
   })
 
   it('translates a streamable HTTP server', () => {

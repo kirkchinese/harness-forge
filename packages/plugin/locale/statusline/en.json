@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Harness Forge status line",
+    "description": "Runs the Claude Code status line from your migrated settings or a plugin's setup for each session you look at, and shows it under the message box. Needs the Harness Forge row."
+  }
+}

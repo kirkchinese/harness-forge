@@ -2,7 +2,9 @@
  * Which plugin parts installed adapters bring: an adapter package (a local
  * `dsh-adapter-*` bundle written in DSH's creation mode from a porting brief,
  * or one installed from npm) declares `harnessForge.ports`
- * (`[{ plugin, component }]`, the original's names) in its package.json.
+ * (`[{ plugin, component }]`, the original's names) in its package.json, or
+ * `harnessForge.provides` (`["<capability>"]`): it provides a capability to
+ * every plugin that needs it (see `capabilities/registry.ts`).
  * A package found on disk only counts once DSH's plugin manager lists it as an
  * enabled bundle whose plugin rows started without a fault (`adapterReadiness`):
  * a failed install can leave a `node_modules` link behind that DSH never runs.
@@ -13,13 +15,19 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { AdapterCoverage } from './overview.js'
 
-function readJson(path: string): Record<string, unknown> | undefined {
+export function readJson(path: string): Record<string, unknown> | undefined {
   try {
     const value: unknown = JSON.parse(readFileSync(path, 'utf8'))
     return typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined
   } catch {
     return undefined
   }
+}
+
+/** The capabilities a package declares it provides (`harnessForge.provides`, see `capabilities/registry.ts`). */
+function providesOf(manifest: Record<string, unknown>): string[] {
+  const provides = (manifest['harnessForge'] as { provides?: unknown } | undefined)?.provides
+  return Array.isArray(provides) ? [...new Set(provides.filter((item): item is string => typeof item === 'string' && item.length > 0))] : []
 }
 
 function portsOf(manifest: Record<string, unknown>): AdapterCoverage['ports'] {
@@ -70,10 +78,11 @@ export function adapterCoverage(profileDir: string | undefined): AdapterCoverage
     for (const { manifest, dir } of manifestsUnder(modules)) {
       const name = typeof manifest['name'] === 'string' ? manifest['name'] : undefined
       const ports = portsOf(manifest)
+      const provides = providesOf(manifest)
       // A `dsh-adapter-*` package without ports still covers the part its name was given for (see `adapterPackageName`).
-      if (name === undefined || (ports.length === 0 && !name.startsWith('dsh-adapter-')) || seen.has(name)) continue
+      if (name === undefined || (ports.length === 0 && provides.length === 0 && !name.startsWith('dsh-adapter-')) || seen.has(name)) continue
       seen.add(name)
-      out.push({ name, ports, dir: realDir(dir) })
+      out.push({ name, ports, ...(provides.length > 0 ? { provides } : {}), dir: realDir(dir) })
     }
   }
   return out

@@ -32,13 +32,18 @@ interface SessionPersistence {
 }
 
 interface Workspace {
-  readonly path: string
+  /** The directory it is, up to DSH 0.3. */
+  readonly path?: string
+  /** Since DSH 0.4 a workspace owns an environment of directories; its new sessions start in the main one. */
+  readonly defaultEnvironmentId?: string
   readonly sessionIds?: readonly string[]
   attachSession(sessionId: string): Promise<void>
 }
 
 interface WorkspaceRegistry {
   create(path: string): Promise<Workspace>
+  /** DSH 0.4 (`dsh-workspace` upgrade guide "A workspace owns an environment instead of a directory"). */
+  readonly environments?: { mainDirectory(id: string): string }
   /** DSH's archive set: sessions the person archived, hidden from every grouping. */
   readonly archivedSessionIds?: readonly string[]
   unarchiveSession?(sessionId: string): Promise<void>
@@ -212,10 +217,10 @@ export async function persistImported(ctx: Context, session: NormalizedSession, 
   }
   if (match.kind === 'maybe') throw new SessionMaybeImportedError(match.id)
   const id = match.id
-  const workspace = await workspaceFor(ctx, session.cwd)
+  const { workspace, directory } = await workspaceFor(ctx, session.cwd)
   const synthesized = synthesizeDshSession({ ...session, id, source: { ...session.source, sessionId: id } })
   if (match.kind === 'new') {
-    const cwd = workspace?.path ?? synthesized.meta.cwd
+    const cwd = directory ?? synthesized.meta.cwd
     const handle = await persistence.create({
       version: 4,
       id,
@@ -238,7 +243,7 @@ export async function persistImported(ctx: Context, session: NormalizedSession, 
     id,
     reused: match.kind === 'imported',
     live: await makeLive(ctx, id),
-    ...(grouped ? { workspace: workspace.path } : {}),
+    ...(grouped && directory !== undefined ? { workspace: directory } : {}),
   }
   return { persisted, synthesized }
 }
@@ -264,7 +269,7 @@ export async function openStored(ctx: Context, id: string): Promise<OpenedSessio
   const header = stored.get(id)
   await stored.close()
   if (header === undefined) throw new Error(`DSH does not hold a session ${id}`)
-  const workspace = await workspaceFor(ctx, header.cwd)
+  const { workspace } = await workspaceFor(ctx, header.cwd)
   if (workspace !== undefined) await attach(workspace, id)
   const registry = dshService(ctx, 'workspaceRegistry') as WorkspaceRegistry | undefined
   let unarchived = false
@@ -392,14 +397,19 @@ export class StoredSessions {
   }
 }
 
-/** The workspace of a session's directory: DSH groups a session only under the workspace whose path is its cwd. */
-async function workspaceFor(ctx: Context, cwd: string | undefined): Promise<Workspace | undefined> {
+/**
+ * The workspace of a session's directory, and that directory as DSH spells it (its real path): DSH groups a session
+ * only under the workspace that starts in its cwd.
+ */
+async function workspaceFor(ctx: Context, cwd: string | undefined): Promise<{ readonly workspace?: Workspace; readonly directory?: string }> {
   const registry = dshService(ctx, 'workspaceRegistry') as WorkspaceRegistry | undefined
-  if (registry === undefined || cwd === undefined || !isDirectory(cwd) || isSharedFolder(cwd)) return undefined
+  if (registry === undefined || cwd === undefined || !isDirectory(cwd) || isSharedFolder(cwd)) return {}
   try {
-    return await registry.create(cwd)
+    const workspace = await registry.create(cwd)
+    const directory = workspace.path ?? (workspace.defaultEnvironmentId !== undefined ? registry.environments?.mainDirectory(workspace.defaultEnvironmentId) : undefined)
+    return { workspace, ...(directory !== undefined ? { directory } : {}) }
   } catch {
-    return undefined
+    return {}
   }
 }
 

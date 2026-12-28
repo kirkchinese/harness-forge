@@ -448,13 +448,43 @@ for (const [network, bits] of [
  * RFC 6890 lists it "Globally Reachable: False") and so never a host on the public internet. The proxy takes the
  * connection to such an address and makes its own by the name it gave the address for: as with an explicit proxy,
  * the name, not the address, says where it goes, and a name the proxy sends DIRECT may reach this computer's network.
+ *
+ * Over IPv6 the same holds for 2001:2::/48, the IPv6 benchmarking range (RFC 5180 section 8,
+ * https://www.rfc-editor.org/rfc/rfc5180#section-8; "Globally Reachable: False" in RFC 6890), which is what sing-box
+ * documents for its `inet6_range` (https://sing-box.sagernet.org/configuration/dns/server/fakeip/). The other IPv6
+ * ranges these proxies use are unique-local (fc00::/7) addresses, which a real local network uses too, so they are
+ * not recognised: mihomo's default `fake-ip-range6` is fdfe:dcba:9876::1/64 (https://wiki.metacubex.one/en/config/dns/),
+ * Surge answers from "a dedicated prefix under fd00:6152::" of undocumented length
+ * (https://manual.nssurge.com/dns/advanced.html). See {@link fakeIpAnswer} for mihomo's.
  */
 const FAKE_IP = new BlockList()
 FAKE_IP.addSubnet('198.18.0.0', 15, 'ipv4')
+/** Kept apart from {@link FAKE_IP}, as for {@link NOT_PUBLIC_V6}: an IPv4-mapped address is none of these. */
+const FAKE_IP_V6 = new BlockList()
+FAKE_IP_V6.addSubnet('2001:2::', 48, 'ipv6')
+/** mihomo's default `fake-ip-range6` (see {@link FAKE_IP}): never connected to, only told apart (see {@link fakeIpAnswer}). */
+const MIHOMO_FAKE_IP_V6 = new BlockList()
+MIHOMO_FAKE_IP_V6.addSubnet('fdfe:dcba:9876::', 64, 'ipv6')
 
 /** Whether an address is in the fake-IP range ({@link FAKE_IP}). */
 export function isFakeIpAddress(address: string): boolean {
-  return isIP(address) === 4 && FAKE_IP.check(address, 'ipv4')
+  const family = isIP(address)
+  return family === 4 ? FAKE_IP.check(address, 'ipv4') : family === 6 && FAKE_IP_V6.check(address, 'ipv6')
+}
+
+function inMihomoDefault(address: string): boolean {
+  return isIP(address) === 6 && MIHOMO_FAKE_IP_V6.check(address, 'ipv6')
+}
+
+/**
+ * The addresses of a fake-IP proxy's answer to use, or undefined when it is not one: every address is in
+ * {@link FAKE_IP}, or some are and the others are in mihomo's default IPv6 range, as mihomo answers a dual-stack
+ * query with `ipv6: true`. Only the recognised addresses are returned, so an address of that unique-local range,
+ * which may as well be a real host on this network, is never connected to; any other mix is not a proxy's answer.
+ */
+export function fakeIpAnswer(addresses: readonly string[]): readonly string[] | undefined {
+  const fake = addresses.filter(isFakeIpAddress)
+  return fake.length > 0 && addresses.every(address => isFakeIpAddress(address) || inMihomoDefault(address)) ? fake : undefined
 }
 
 /** The name Diagnostics resolves to tell whether DNS answers with fake addresses: the host every fetch reaches first. */
@@ -695,7 +725,7 @@ export class RemoteFetcher {
         this.deps.lookup(FAKE_IP_PROBE_HOST),
         new Promise<readonly string[]>((resolvePromise) => { timer = setTimeout(() => { resolvePromise([]) }, FAKE_IP_PROBE_MS) }),
       ])
-      return { proxy, fakeIpDns: addresses.length > 0 && addresses.every(isFakeIpAddress) }
+      return { proxy, fakeIpDns: fakeIpAnswer(addresses) !== undefined }
     } catch {
       return { proxy, fakeIpDns: false }
     } finally {
@@ -764,27 +794,34 @@ export class RemoteFetcher {
 
   /**
    * The addresses of a host, refused (with `checked`) when any of them is not
-   * on the public internet or the name does not resolve. A name every address
-   * of which is a fake-IP proxy's ({@link FAKE_IP}) is reached through that
+   * on the public internet or the name does not resolve. A name that resolves
+   * as a fake-IP proxy answers ({@link fakeIpAnswer}) is reached through that
    * proxy, by name: it is held to the hosts an explicit proxy may reach
-   * ({@link allowProxied}, for `url`), and its addresses are used as they are,
-   * since the proxy is what they lead to. Mixed answers, and an address in that
-   * range written as such, are refused as any other non-public address.
+   * ({@link allowProxied}, for `url`), and its fake addresses are used as they
+   * are, since the proxy is what they lead to. Mixed answers, and an address in
+   * that range written as such, are refused as any other non-public address;
+   * an answer only from mihomo's default IPv6 range is refused with what to set.
    */
   async addresses(host: string, context: FetchContext, checked: boolean, url?: URL): Promise<readonly string[]> {
     const bare = host.replace(/^\[|\]$/gu, '')
     const literal = isIP(bare) !== 0
     const addresses = literal ? [bare] : await this.resolveHost(bare, context)
     if (addresses.length === 0) throw new HarnessError('fetch-failed', `${bare} does not resolve`)
-    if (checked && !literal && addresses.every(isFakeIpAddress)) {
+    const fake = checked && !literal ? fakeIpAnswer(addresses) : undefined
+    if (fake !== undefined) {
       try {
         this.allowProxied(url ?? new URL(`https://${bare}/`), context)
       } catch {
-        throw new HarnessError('fetch-failed', `${bare} resolves to ${addresses[0]!}, a fake-IP DNS proxy's address (198.18.0.0/15): through such a proxy, a marketplace or a redirect may send Harness Forge only to GitHub, npm's registry and your npm registry, not ${bare}`, {
+        throw new HarnessError('fetch-failed', `${bare} resolves to ${fake[0]!}, a fake-IP DNS proxy's address (198.18.0.0/15 or 2001:2::/48): through such a proxy, a marketplace or a redirect may send Harness Forge only to GitHub, npm's registry and your npm registry, not ${bare}`, {
           suggestion: `If you trust ${bare}, paste that source yourself, or add a DIRECT rule for it to the proxy (fake-ip-filter) or to NO_PROXY so it resolves to its real address.`,
         })
       }
-      return addresses
+      return fake
+    }
+    if (checked && !literal && addresses.every(inMihomoDefault)) {
+      throw new HarnessError('fetch-failed', `${bare} resolves to ${addresses[0]!}, in mihomo's default IPv6 fake-IP range (fdfe:dcba:9876::/64): that is a local-network range, which Harness Forge cannot tell from a real network, so a marketplace or a redirect may not send it there`, {
+        suggestion: 'In mihomo, set dns.fake-ip-range6 to a range inside 2001:2::/48, which Harness Forge recognises as fake, or set dns.ipv6: false.',
+      })
     }
     const local = checked ? addresses.find(address => !isPublicAddress(address)) : undefined
     if (local !== undefined) {

@@ -16,7 +16,7 @@ import { SessionMaybeImportedError } from '../src/sessions/persist.js'
 import { startSessions } from '../src/sessions/row.js'
 import { HarnessRemoteService } from '../src/workbench/remote.js'
 import { CallError } from '../src/client/typert.js'
-import { importErrorText, rowKey, sessionRowState, type SessionView } from '../src/client/secondary.js'
+import { importErrorText, rowKey, sessionRowState, type SessionView } from '../src/client/sessions.js'
 import english from '../src/client/locale/en.json' with { type: 'json' }
 import type { SessionsApi } from '../src/forge/contract.js'
 import type { TFn } from '../src/client/shared.js'

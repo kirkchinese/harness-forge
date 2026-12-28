@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -132,6 +132,51 @@ describe('ensureDependencies', () => {
       expect(existsSync(join(plugin, 'node_modules'))).toBe(false)
     } finally {
       rmSync(cache, { recursive: true, force: true })
+    }
+  })
+
+  /** A package that declares zod and these workspaces, and a Bun that stops on a workspace it does not find, as the real one does. */
+  async function installed(workspaces: unknown, folders: readonly string[]): Promise<{ manifestKept: boolean; zod: boolean; ranIn: string; plugin: string; own: string }> {
+    const cache = mkdtempSync(join(tmpdir(), 'hf-oc-workspaces-'))
+    try {
+      const plugin = join(cache, 'node_modules', '@acme', 'opencode-plugin')
+      for (const folder of ['node_modules/bundled', ...folders]) mkdirSync(join(plugin, folder), { recursive: true })
+      writeFileSync(join(plugin, 'node_modules/bundled/index.js'), 'its own')
+      const manifest = JSON.stringify({ name: '@acme/opencode-plugin', workspaces, dependencies: { zod: '^3' } })
+      writeFileSync(join(plugin, 'package.json'), manifest)
+      const bun = join(cache, 'bun')
+      writeFileSync(bun, `#!/bin/sh
+if grep -q tests/logger package.json && [ ! -d tests/logger ]; then echo 'error: Workspace not found "tests/logger"' >&2; exit 1; fi
+mkdir -p node_modules/zod node_modules/bundled; touch node_modules/zod/index.js; echo theirs > node_modules/bundled/index.js; pwd > '${join(cache, 'ran-in')}'
+`)
+      chmodSync(bun, 0o755)
+      await ensureDependencies(bun, plugin)
+      return {
+        manifestKept: readFileSync(join(plugin, 'package.json'), 'utf8') === manifest,
+        zod: existsSync(join(plugin, 'node_modules/zod/index.js')),
+        ranIn: readFileSync(join(cache, 'ran-in'), 'utf8').trim(),
+        plugin,
+        own: readFileSync(join(plugin, 'node_modules/bundled/index.js'), 'utf8'),
+      }
+    } finally {
+      rmSync(cache, { recursive: true, force: true })
+    }
+  }
+
+  it.skipIf(process.platform === 'win32')('installs a package that names workspaces only its repository has beside it, never touching its files (@tarquinen/opencode-dcp)', async () => {
+    for (const workspaces of [['tests/logger'], { packages: ['tests/logger'] }]) {
+      const result = await installed(workspaces, [])
+      expect(result).toMatchObject({ manifestKept: true, zod: true, own: 'its own' })
+      expect(result.ranIn).not.toBe(result.plugin)
+      expect(existsSync(result.ranIn)).toBe(false)
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('installs in the package itself when its workspaces are there, or are patterns', async () => {
+    for (const [workspaces, folders] of [[['tests/logger'], ['tests/logger']], [['packages/*'], []]] as const) {
+      const result = await installed(workspaces, folders)
+      expect(result).toMatchObject({ manifestKept: true, zod: true })
+      expect(result.ranIn).toMatch(/node_modules\/@acme\/opencode-plugin$/u)
     }
   })
 })

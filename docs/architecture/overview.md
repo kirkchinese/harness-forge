@@ -13,12 +13,13 @@ packages/
 
 **core** depends on Node's standard library and a few pure libraries (`yaml`, `smol-toml`, `ajv`). It holds:
 
-- **dialects** (`src/dialects/`): one folder per harness behind one `Dialect` interface and a registry. A dialect names its markers (manifest, bare layout or common-format fallback), scans a plugin root, and optionally lists default discovery folders, the user's own assets, the plugins its harness records, project assets and a session source. Built in, in detection order: Claude Code (`.claude-plugin/plugin.json`, `~/.claude`, `.claude/`, transcripts), Codex (`.codex-plugin/plugin.json`, `~/.codex`, `.codex/`), OpenCode (`opencode.json`, code plugins), and two common formats: Agent Plugins (a portable `plugin.json`) and Agent Skills (a listed folder of `<name>/SKILL.md` with an optional `.mcp.json`, by default Gemini CLI's `~/.gemini/skills`). `discoverPlugins`, `detectSource` and `scanRoot` only go through the registry; `registerDialect` adds another;
+- **dialects** (`src/dialects/`): one folder per harness behind one `Dialect` interface and a registry. A dialect names its markers (manifest, bare layout or common-format fallback), scans a plugin root, and optionally lists default discovery folders, the user's own assets, the plugins its harness records, project assets and a session source. Built in, in detection order: Claude Code (`.claude-plugin/plugin.json`, `~/.claude`, `.claude/`, transcripts), Codex (`.codex-plugin/plugin.json`, `~/.codex`, `.codex/`), OpenCode (`opencode.json`, code plugins), and two common formats: Agent Plugins (a portable `plugin.json`) and Agent Skills (a listed folder of `<name>/SKILL.md` with an optional `.mcp.json`, by default Gemini CLI's `~/.gemini/skills`, left out while Gemini CLI's own settings, which read it too, are listed). `discoverPlugins`, `detectSource` and `scanRoot` only go through the registry; `registerDialect` adds another;
 - the **component model** (`ForeignPlugin`, `ForeignComponent`): every part as a skill, command, agent, hooks, MCP server, settings, code, UI or "other" component. A part that cannot be mapped stays in the model with its gap instead of being dropped;
 - **planning** (`planPlugin`) and **assessment** (`assess`, `collectGaps`): what a plugin needs, what was achieved, and the gaps;
 - **instruction discovery** (`loadInstructions`): the instruction files DSH does not read itself;
 - **session parsing**: Claude Code transcripts read into a normalized model and written as DSH session logs;
 - **port briefs** (`portBrief`): the Markdown task for **Fill with AI**;
+- **identity** (`identityOf`, `sameness`, `groupSame`): when two plugins, skills or MCP servers found in several harnesses are the same thing, and which copy runs best here;
 - marketplaces, naming, licenses, fingerprints.
 
 **plugin** depends on core and on DSH's services. **testkit** packs both and runs them in a real DSH.
@@ -41,6 +42,8 @@ The plugin package exposes one [Cordis](https://www.npmjs.com/package/@deepseek-
 | `harness-forge-sessions` | `./sessions` | `src/sessions/row.ts` | Session import; yields to dsh-chat-import when it runs |
 | `harness-forge-porter` | `./porter` | `src/porting/row.ts` | Port briefs and creation-mode sessions |
 | `harness-forge-workbench` | `./workbench` | `src/workbench/row.ts` | The Remote methods (`harnessCompat` namespace) the workbench page calls |
+| `harness-forge-statusline` | `./statusline` | `src/statusline/row.ts` | Claude Code's `statusLine`, run per shown session and published as the adapter surface `harness-forge-statusline`; the `status-line` capability |
+| `harness-forge-lsp` | `./lsp` | `src/lsp/row.ts` | Plugins' LSP servers, the `LSP` tool and diagnostics after edits; the `code-intelligence` capability |
 
 Two more exports, `./preset-tool-filter` and `./preset-fs-search`, are not profile rows: they are mounted inside the agent presets generated for imported agents, to enforce an agent's tool list.
 
@@ -64,8 +67,11 @@ context/     context row: instruction files
 sessions/    sessions row: Claude Code, Codex and OpenCode session import, registered with the running DSH; yields to dsh-chat-import
 porting/     porter row: port briefs and creation-mode sessions
 workbench/   workbench row: the Remote service, overview, settings, adapter coverage, model tools
+statusline/  status line row: the statusLine runner, its stdin, ANSI output
+lsp/         LSP row: the LSP client (JSON-RPC over stdio), servers, the LSP tool, diagnostics after edits
 presets/     the ./preset-tool-filter and ./preset-fs-search exports
 shared/      used by several rows: util, body rendering, invocation (frontmatter directives)
+capabilities/ what plugins need from their host: the registry rows provide to, detection, providers, the tool-name note
 dsh/         everything taken from DSH (see below)
 client/      the workbench page (browser bundle)
 ```
@@ -106,7 +112,7 @@ Two dependencies are on DSH internals rather than its declared surface:
 1. **Command interception** (`commands.ts`). DSH's `commands` service has no hook around `execute`, yet Harness Forge needs one: a typed command must wait while imported plugins are still mounting, and a Claude Code mod's `command.run` hooks see, answer or replace typed commands. So `execute` is wrapped once and every user adds an interceptor to one ordered chain. When DSH offers a hook, only this module changes.
 2. **Shutdown detection** (`hostShuttingDown` in `host.ts`). DSH has no public "exiting" signal, but Harness Forge must tell DSH exiting (end every live session, running its `SessionEnd` hooks) from its own reload (an upgrade or config change while sessions go on). It reads Cordis 4's fiber states (`DISPOSED`, `UNLOADING`) of the fibers above its own; the numbers are type-checked against Cordis's enum.
 
-The package declares `engines.dsh: ">=0.2.2-rc.3"`; DSH packages are optional peer dependencies, so the host's own copies are used. Where a DSH release moved or removed a name, the plugin reads it from a module namespace and picks the form the running release has, since a named import of a missing export fails to load every row (`session-records.ts`, `parseEntryRows` in `agents/presets.ts`, `listToolDefinitions` in `host.ts`). CI's e2e job runs on the next and alpha lines (0.3.0-rc.1, 0.3.0-alpha.1), the newest release (0.2.2-rc.5) and the oldest supported one (0.2.2-rc.3).
+The package declares `engines.dsh: ">=0.2.2-rc.3"`; DSH packages are optional peer dependencies, so the host's own copies are used. Where a DSH release moved or removed a name, the plugin reads it from a module namespace and picks the form the running release has, since a named import of a missing export fails to load every row (`session-records.ts`, `parseEntryRows` in `agents/presets.ts`, `listToolDefinitions` in `host.ts`). CI's e2e job runs on the newest release (0.4.0-rc.1), the last of 0.3 and of 0.2 (0.3.0-rc.5, 0.2.2-rc.5) and the oldest supported one (0.2.2-rc.3).
 
 ## Optional integrations
 

@@ -52,8 +52,8 @@ function chromeAt(root: string): string {
 const ARXIV = 'claude-code:arxiv-mcp-server'
 const CHROME = 'claude-code:chrome-devtools-mcp'
 
-/** Records shaped like the owner's web profile: each server twice, the second with a hash suffix. */
-function ownersLedger(arxiv: string, chrome: string, arxivFingerprint: unknown): void {
+/** Records shaped like those of a profile in use: each server twice, the second with a hash suffix. */
+function usedLedger(arxiv: string, chrome: string, arxivFingerprint: unknown): void {
   const outcome = (componentId: string, status = 'mounted'): Record<string, unknown> => ({ componentId, status, level: 'L1a', evidence: 'source' })
   write(join(home, 'state.json'), {
     schemaVersion: 2,
@@ -96,7 +96,7 @@ describe('a ledger with duplicate MCP servers, loaded again', () => {
       const stored = fingerprint === 'unchanged'
         ? fingerprintPlugin(scanRoot(arxiv, 'claude-code'))
         : { root: arxiv, manifestPath: join(arxiv, '.claude-plugin', 'plugin.json'), manifestDigest: 'old', contentDigest: 'old', digest: 'old' }
-      ownersLedger(arxiv, chrome, stored)
+      usedLedger(arxiv, chrome, stored)
 
       const service = harness()
       await service.start()

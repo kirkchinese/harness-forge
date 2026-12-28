@@ -9,11 +9,13 @@
  * @module @kirkchinese/harness-forge
  */
 import { existsSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ForeignPlugin, McpComponent } from '@kirkchinese/harness-forge-core'
 import { contentPath, LEADS_TO_SHARE, shortHash, stripAround } from '@kirkchinese/harness-forge-core'
 import { ensureDataFor, environmentDialect, expandField, exportedEnvironment, partContract, type EnvironmentDialect, type PartContract, type PartField, type PartPlaces } from '../shared/plugin-environment.js'
+import type { TrustCheck } from '../forge/trust.js'
 import type { McpAuthStore } from './auth.js'
 import { RemoteMcp, type RemoteMcpState } from './remote.js'
 import { composedCatalog, mountInCatalog } from './catalog.js'
@@ -21,6 +23,7 @@ import { DEFAULT_TOOL_CALL_TIMEOUT_MS } from './policy.js'
 import { preflight, startProbes, type StartProbes } from './startup.js'
 import { expandGeminiEnvironment, geminiLoaderVariable, redactedEnvironment } from '../shared/gemini-environment.js'
 import { messageOf } from '../shared/util.js'
+import { programFileNames } from '../shared/program-files.js'
 import { effectiveValues, userConfigOptions } from '../shared/user-config.js'
 
 export { pluginDataDir } from '../shared/plugin-environment.js'
@@ -35,11 +38,8 @@ export interface McpMount {
   readonly dispose: () => Promise<void>
 }
 
-/** Resolve a program the way a spawned process would find it. */
+/** Resolve a program the way a spawned process would find it; on Windows by cmd's rule (see `programFileNames`). */
 export function findProgram(program: string, cwd: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const extensions = process.platform === 'win32'
-    ? ['', ...(env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(extension => extension.length > 0)]
-    : ['']
   // A program path the configuration names is checked against the folder it runs in (see `contentPath`).
   const named = /[\\/]/u.test(program) ? contentPath(program, cwd) : undefined
   if (/[\\/]/u.test(program) && named === undefined) return undefined
@@ -47,8 +47,7 @@ export function findProgram(program: string, cwd: string, env: NodeJS.ProcessEnv
     ? [named]
     : (env['PATH'] ?? env['Path'] ?? '').split(delimiter).filter(entry => entry.length > 0).map(entry => join(entry, program))
   for (const candidate of candidates) {
-    for (const extension of extensions) {
-      const path = `${candidate}${extension}`
+    for (const path of programFileNames(candidate, env)) {
       if (existsSync(path) && statSync(path).isFile()) return path
     }
   }
@@ -73,6 +72,11 @@ export interface McpVariables {
   readonly dataDir: string
   /** The project the server works for; Claude Code exports it as `CLAUDE_PROJECT_DIR`. */
   readonly projectDir?: string
+  /**
+   * Whether a server that sets no `cwd` may run in {@link projectDir} (see `defaultWorkingDirectory`), asked as it
+   * starts. Absent: it may not.
+   */
+  readonly runsInProject?: (dir: string) => boolean
   /** The environment its harness documents (see `plugin-environment.ts`); Claude Code's when absent. */
   readonly dialect?: EnvironmentDialect
   /** The `env` of imported harness settings: servers inherit it, `${VAR}` reads it. */
@@ -85,10 +89,15 @@ export interface McpVariables {
  * A plugin server's variables: its plugin, its data directory, the project
  * it works for (a project's assets: that project; otherwise the directory
  * DSH runs in, as Claude Code's project is the one it started in), and its
- * `userConfig` values (the declared defaults when none are given).
+ * `userConfig` values (the declared defaults when none are given). A server
+ * that sets no `cwd` runs in a project's assets' project, which their
+ * project's trust let through already; in the directory DSH runs in only while
+ * `trust` trusts it.
  */
-export function mcpVariablesOf(plugin: Pick<ForeignPlugin, 'root' | 'source'> & { readonly manifest?: Readonly<Record<string, unknown>> }, dataDir: string, env?: Readonly<Record<string, string>>, options: Readonly<Record<string, string>> = effectiveValues(userConfigOptions(plugin.manifest), {})): McpVariables {
-  return { pluginRoot: plugin.root, dataDir, projectDir: projectRootOf(plugin) ?? process.cwd(), dialect: environmentDialect(plugin.source), ...(env !== undefined ? { env } : {}), options }
+export function mcpVariablesOf(plugin: Pick<ForeignPlugin, 'root' | 'source'> & { readonly manifest?: Readonly<Record<string, unknown>> }, dataDir: string, env?: Readonly<Record<string, string>>, options: Readonly<Record<string, string>> = effectiveValues(userConfigOptions(plugin.manifest), {}), trust?: TrustCheck): McpVariables {
+  const project = projectRootOf(plugin)
+  const runsInProject = project !== undefined ? () => true : trust !== undefined ? (dir: string) => trust(dir).trusted : undefined
+  return { pluginRoot: plugin.root, dataDir, projectDir: project ?? process.cwd(), ...(runsInProject !== undefined ? { runsInProject } : {}), dialect: environmentDialect(plugin.source), ...(env !== undefined ? { env } : {}), options }
 }
 
 /** The places of a server's variables. */
@@ -174,7 +183,7 @@ export function mcpClientConfig(component: McpComponent, serverName: string, var
       args: (component.args ?? []).map(arg => expand('args', arg)),
       // The harness's own variables are set last, over the configured `env` (Agent Plugins §9.1).
       env: { ...vars.env, ...env, ...exportedEnvironment(contract, placesOf(vars)) },
-      cwd: component.cwd === undefined ? vars.pluginRoot : workingDirectory(component, expand('cwd', component.cwd), vars.pluginRoot),
+      cwd: component.cwd === undefined ? defaultWorkingDirectory(contract, vars) : workingDirectory(component, expand('cwd', component.cwd), vars.pluginRoot),
       failOnStartupError: true,
       toolCallTimeoutMs: component.toolTimeoutMs ?? DEFAULT_TOOL_CALL_TIMEOUT_MS,
       ...(component.startupTimeoutMs !== undefined ? { startupTimeoutMs: component.startupTimeoutMs } : {}),
@@ -335,6 +344,21 @@ export function mcpServerName(name: string): string {
 function resolveCommand(command: string, root: string): string {
   if (command.startsWith('./') || command.startsWith('.\\')) return resolve(root, command)
   return command
+}
+
+/**
+ * Where a server that sets no `cwd` runs (`PartContract.cwdDefault`): the workspace in the harnesses that start it in
+ * the session's directory, else the plugin root. A server shared between sessions has no session of its own, so the
+ * workspace is the project of a project's own assets, otherwise the directory DSH runs in (`mcpVariablesOf`).
+ * That directory may be any checkout, and a server run in it runs the checkout's code outside DSH's sandbox (Python
+ * puts the working directory first on `sys.path`, `npm exec` prefers the package installed there), so it is used only
+ * while Harness Forge trusts it, as Claude Code asks for trust before it starts a server; otherwise the person's home
+ * folder. Not the plugin root: `npx <package>` run in the package's own folder does not find itself.
+ */
+function defaultWorkingDirectory(contract: PartContract, vars: McpVariables): string {
+  if (contract.cwdDefault !== 'workspace') return vars.pluginRoot
+  const workspace = vars.projectDir ?? process.cwd()
+  return vars.runsInProject?.(workspace) === true ? workspace : homedir()
 }
 
 /** A server's configured working directory, resolved against its plugin; one on a network share the plugin is not on is refused. */
