@@ -4,9 +4,16 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@kirkchinese/harness-forge': workspace:*
+
 importers:
 
-  .: {}
+  .:
+    dependencies:
+      '@kirkchinese/harness-forge':
+        specifier: workspace:*
+        version: link:packages/plugin
 
   packages/core:
     dependencies:

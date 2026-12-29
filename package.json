@@ -1,11 +1,30 @@
 {
-  "name": "harness-forge-workspace",
+  "name": "harness-forge",
+  "version": "0.7.0",
   "private": true,
-  "description": "Harness Forge: run the plugins of Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Copilot CLI and Kimi Code in DeepSeek Harness",
+  "description": "A migration plugin made for DeepSeek Harness (DSH): use your plugins, skills, commands, agents, MCP servers and settings from Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Copilot CLI and Kimi Code, and continue Claude Code, Codex and OpenCode chats",
   "type": "module",
   "packageManager": "pnpm@11.21.0",
   "engines": {
-    "node": "^22.19.0 || >=24.0.0"
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.2-rc.3"
+  },
+  "exports": {
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./packages/plugin/assets/icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "locale",
+    "packages/plugin/README.md",
+    "packages/plugin/docs",
+    "packages/plugin/assets/icon.svg"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "../@kirkchinese/harness-forge/cordis.patch.yml"
+    }
   },
   "scripts": {
     "build": "pnpm --filter @kirkchinese/harness-forge-core build && pnpm --filter @kirkchinese/harness-forge build && pnpm --filter @kirkchinese/harness-forge build:client",
@@ -17,6 +36,9 @@
     "lsp:live": "pnpm --filter @kirkchinese/harness-forge-testkit lsp:live",
     "live": "pnpm --filter @kirkchinese/harness-forge-testkit live",
     "check:pack": "node scripts/check-pack.mjs"
+  },
+  "dependencies": {
+    "@kirkchinese/harness-forge": "0.7.0"
   },
   "license": "MIT",
   "repository": {

@@ -22,7 +22,7 @@ packages/
 - **身份**（`identityOf`、`sameness`、`groupSame`）：在多个原工具里找到的两个插件、技能或 MCP 服务何时是同一个，以及哪一份在这里运行得最好；
 - 插件市场、命名、许可证、指纹。
 
-**plugin** 依赖 core 和 DSH 的服务。**testkit** 把两者打包，在真实 DSH 里运行。
+**plugin** 依赖 core 和 DSH 的服务。**testkit** 把两者打包，在真实 DSH 里运行。仓库的**根目录**也是一个组合包（`harness-forge`）：它没有代码，只依赖已发布的插件，并使用插件自己的 `cordis.patch.yml`，所以在 DSH 里填这个仓库的 GitHub 地址就能安装，不需要构建。
 
 ## 行
 

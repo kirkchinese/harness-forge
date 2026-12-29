@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Harness Forge",
+    "description": "为 DSH 设计的迁移插件：把你在 Claude Code、Codex、OpenCode、Gemini CLI、Cursor、Copilot CLI 和 Kimi Code 里的插件、技能、命令、智能体、MCP 服务和设置搬进 DSH 直接用，Claude Code、Codex 和 OpenCode 里的历史对话也能接着聊，原来的工具保持原样。用法：在侧边栏打开 Harness Forge，点“全部迁移”。其他 Harness Forge 行各自运行一类部分，可以单独关闭。",
+    "detail": "packages/plugin/docs/DETAIL.zh.md"
+  }
+}

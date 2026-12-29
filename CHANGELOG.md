@@ -2,6 +2,12 @@
 
 All notable changes to Harness Forge are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- **Install by the GitHub address.** Entering `https://github.com/kirkchinese/harness-forge` in DSH under **Plugins › Add plugin** now installs Harness Forge; DSH refused it before, because the repository's root was no plugin. It brings the published package, so nothing is built and pnpm asks for no permission.
+
 ## 0.7.0 - 2026-12-28
 
 Three more harnesses, a new page, and one answer for what plugins expect their host to have: a status line, language servers and the names of its tools now come from Harness Forge once, for every plugin that needs them. A plugin you use in several harnesses is imported once. Runs on DSH 0.2.2-rc.3 through 0.4.0-rc.1.

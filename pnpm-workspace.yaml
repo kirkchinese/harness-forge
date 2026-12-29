@@ -1,4 +1,7 @@
 packages:
   - packages/*
+# The root is the bundle a GitHub address installs: there it brings the published plugin, here it links this one.
+overrides:
+  '@kirkchinese/harness-forge': 'workspace:*'
 minimumReleaseAgeExclude:
   - '@opencode-ai/sdk@1.19.6'

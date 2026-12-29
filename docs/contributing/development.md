@@ -139,16 +139,16 @@ A dialect is a harness whose plugins Harness Forge reads.
 3. If other rows need something from it, add an API interface to `RowApis` and `forge.provide` it. Consumers use `forge.lookup` or `forge.watch` and must work when it is absent.
 4. Export it in `packages/plugin/package.json` (`./<row>` and `./<row>/locale/*.json`), insert it in `cordis.patch.yml`, and add `locale/<row>/en.json` and `zh.json` with its `meta.title` and `meta.description`.
 5. Add it to the table in `test/rows.test.ts`, which mounts a plugin with every row on and then with each row off in turn, checking that the other rows keep working.
-6. Document it in the rows table of both READMEs and the [architecture](../architecture/overview.md) page.
+6. Document it in the rows table of the [architecture](../architecture/overview.md) page.
 
 ## Releasing
 
 The plugin depends on core as `"workspace:*"`. **Publish with pnpm, never with `npm publish`**: `pnpm publish` replaces `workspace:*` with core's real version in the packed manifest, while `npm publish` would ship the literal `workspace:*` and the install would fail.
 
-1. Bump `version` in `packages/core/package.json` and `packages/plugin/package.json` (keep them equal), add the release to [`CHANGELOG.md`](../../CHANGELOG.md), and merge to `main` with CI green.
-2. Check what would ship: `pnpm build && pnpm check:pack`. It packs both packages and fails if the plugin's packed manifest still has a `workspace:` range, names a core version other than the one packed, or an `exports` target is missing from a tarball. CI runs the same check (the `pack` job in [`ci.yml`](../../.github/workflows/ci.yml)).
+1. Bump `version` in `packages/core/package.json`, `packages/plugin/package.json` and the root `package.json`, and there also the version of `@kirkchinese/harness-forge` it depends on (keep all four equal), add the release to [`CHANGELOG.md`](../../CHANGELOG.md), and merge to `main` with CI green.
+2. Check what would ship: `pnpm build && pnpm check:pack`. It packs both packages and fails if the plugin's packed manifest still has a `workspace:` range, names a core version other than the one packed, or an `exports` target is missing from a tarball. It also checks the root, which is what a GitHub address installs in DSH. CI runs the same check (the `pack` job in [`ci.yml`](../../.github/workflows/ci.yml)).
 3. Run `pnpm e2e` against the DSH versions you support.
-4. Publish both packages in dependency order, core first: `pnpm publish -r --access public` (pnpm publishes dependencies before their dependents; add `--dry-run` first, and `--tag next` for a prerelease).
+4. Publish both packages in dependency order, core first: `pnpm publish -r --access public` (pnpm publishes dependencies before their dependents; add `--dry-run` first, and `--tag next` for a prerelease). Do it right after merging: the root on `main` names this version, so installing by the GitHub address fails until it is on npm.
 5. Tag the release (`git tag v<version>`) and push the tag.
 6. When a package is renamed, deprecate the old names so installs point at the new one:
 

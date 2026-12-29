@@ -22,7 +22,7 @@ packages/
 - **identity** (`identityOf`, `sameness`, `groupSame`): when two plugins, skills or MCP servers found in several harnesses are the same thing, and which copy runs best here;
 - marketplaces, naming, licenses, fingerprints.
 
-**plugin** depends on core and on DSH's services. **testkit** packs both and runs them in a real DSH.
+**plugin** depends on core and on DSH's services. **testkit** packs both and runs them in a real DSH. The repository's **root** is a bundle too (`harness-forge`): it has no code, depends on the published plugin and uses the plugin's own `cordis.patch.yml`, so the repository's GitHub address installs in DSH without a build.
 
 ## Rows
 

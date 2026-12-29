@@ -2,6 +2,7 @@
 // the plugin's manifest names a concrete core version (pnpm rewrites `workspace:*`; `npm publish` would not),
 // every `exports` target of each package is inside its tarball, and nothing in their production dependency graph
 // (pnpm-lock.yaml, optional edges included) has platform-specific binaries: see scripts/pack-graph.ts.
+// Packs the repository's root the same way: it is the bundle a GitHub address installs, which only brings the plugin.
 // Every compiled file under lib/ comes from a source file under src/, so output left by a removed module never ships.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
@@ -10,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { auditProductionGraph, PLATFORM_BOUND, staleImporters } from './pack-graph.ts'
 
-// The workspace root has no dependencies of its own; the testkit (never packed) provides the YAML reader.
+// The workspace root depends on the plugin alone; the testkit (never packed) provides the YAML reader.
 const { parse } = createRequire(join(import.meta.dirname, '..', 'packages', 'testkit', 'package.json'))('yaml')
 
 const packages = [
@@ -18,6 +19,10 @@ const packages = [
   // `build:client` (tsdown) bundles src/client/index.tsx into lib/client.js: the one compiled file with no same-named source.
   { dir: 'packages/plugin', name: '@kirkchinese/harness-forge', bundles: ['lib/client.js'] },
 ]
+/** What `https://github.com/kirkchinese/harness-forge` installs in DSH: no code, the published plugin and its rows. */
+const root = { dir: '.', name: 'harness-forge' }
+/** Scripts pnpm runs when it installs a package from git, which it asks the person to allow first. */
+const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'prepublishOnly', 'prepack']
 /** Compiled outputs of a TypeScript source file, and the source extensions tsc compiles to them. */
 const COMPILED = /\.(?:js|d\.ts|js\.map|d\.ts\.map)$/u
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts']
@@ -27,7 +32,7 @@ const manifests = new Map()
 const run = (file, args, options = {}) => execFileSync(file, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, shell: process.platform === 'win32' && file === 'pnpm', ...options })
 
 try {
-  for (const { dir, name, bundles = [] } of packages) {
+  for (const { dir, name, bundles = [] } of [...packages, root]) {
     run('pnpm', ['pack', '--pack-destination', out], { cwd: dir, stdio: ['ignore', 'ignore', 'inherit'] })
     const tarball = readdirSync(out).find(file => file.startsWith(name.replace('@', '').replace('/', '-')) && file.endsWith('.tgz'))
     if (tarball === undefined) {
@@ -63,9 +68,11 @@ try {
       }
     }
     // Plugin Manager shows `meta.detail` of `locale/<language>.json` (else the README) as the bundle's page, and omits raw HTML.
-    const documents = new Set(files.has('README.md') ? ['README.md'] : [])
-    for (const file of [...files].filter(file => /^locale\/[^/]+\.json$/u.test(file))) {
-      const detail = JSON.parse(run('tar', ['-xzOf', path, `package/${file}`])).meta?.detail
+    const documents = new Set()
+    const details = new Map([...files].filter(file => /^locale\/[^/]+\.json$/u.test(file)).map(file => [file, JSON.parse(run('tar', ['-xzOf', path, `package/${file}`])).meta?.detail]))
+    // English ends every language's chain, so the README shows only when it names no document.
+    if (files.has('README.md') && details.get('locale/en.json') === undefined) documents.add('README.md')
+    for (const [file, detail] of details) {
       if (detail === undefined) continue
       if (!files.has(detail)) problems.push(`${name}: ${file} names detail document ${detail}, which is not in the tarball`)
       else documents.add(detail)
@@ -99,6 +106,21 @@ try {
     }
     const range = plugin.dependencies?.[core.name]
     if (range !== core.version) problems.push(`plugin depends on ${core.name} "${String(range)}", expected the packed core version ${core.version}`)
+  }
+  // A git install reads package.json as it is in the repository; packing drops some of its scripts.
+  const bundle = JSON.parse(readFileSync('package.json', 'utf8'))
+  if (plugin !== undefined) {
+    const range = bundle.dependencies?.[plugin.name]
+    if (bundle.version !== plugin.version || range !== plugin.version) problems.push(`${root.name}: package.json has version ${bundle.version} and depends on ${plugin.name} "${String(range)}", expected ${plugin.version} for both`)
+    if (JSON.stringify(bundle.engines) !== JSON.stringify(plugin.engines)) problems.push(`${root.name}: engines differ from the plugin's`)
+    // DSH joins the patch to the bundle's folder: from there it is the installed plugin's own, so the rows are always its rows.
+    const rows = ({ name, dsh }) => posix.join('node_modules', name, dsh?.bundle?.patch ?? '')
+    if (rows(bundle) !== rows(plugin)) problems.push(`${root.name}: dsh.bundle.patch leads to ${rows(bundle)}, expected ${rows(plugin)}`)
+    for (const script of INSTALL_SCRIPTS) if (bundle.scripts?.[script] !== undefined) problems.push(`${root.name}: pnpm asks for permission to run "${script}" of a package installed from git`)
+    for (const file of readdirSync('packages/plugin/locale').filter(file => file.endsWith('.json'))) {
+      const [own, plugins] = [join('locale', file), join('packages/plugin/locale', file)].map(path => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).meta : undefined)
+      if (own?.title !== plugins.title || own?.description !== plugins.description) problems.push(`locale/${file}: title or description differs from the plugin's`)
+    }
   }
 } finally {
   rmSync(out, { recursive: true, force: true })

@@ -139,16 +139,16 @@ node scripts/corpus-check.mjs --external none --source chrome-devtools   # 快�
 3. 如果其他行需要它提供东西：在 `RowApis` 里加一个 API 接口并用 `forge.provide` 提供。使用方通过 `forge.lookup` 或 `forge.watch` 获取，并且必须能在它缺席时正常工作。
 4. 在 `packages/plugin/package.json` 里导出（`./<row>` 和 `./<row>/locale/*.json`），在 `cordis.patch.yml` 里插入，并添加 `locale/<row>/en.json` 和 `zh.json`，写好 `meta.title` 和 `meta.description`。
 5. 把它加进 `test/rows.test.ts` 的表格：这个测试先在所有行开启时挂载一个插件，再依次关闭每一行，检查其他行仍然正常。
-6. 在两份 README 的行表格和 [架构](../architecture/overview.zh.md) 文档里写上它。
+6. 在 [架构](../architecture/overview.zh.md) 文档的行表格里写上它。
 
 ## 发布
 
 plugin 以 `"workspace:*"` 依赖 core。**请用 pnpm 发布，不要用 `npm publish`**：`pnpm publish` 会在打包后的清单里把 `workspace:*` 换成 core 的真实版本，而 `npm publish` 会把字面的 `workspace:*` 发出去，用户安装会失败。
 
-1. 修改 `packages/core/package.json` 和 `packages/plugin/package.json` 的 `version`（两者保持一致），在 [`CHANGELOG.md`](../../CHANGELOG.md) 里记录这次发布，CI 通过后合并到 `main`。
-2. 检查将要发布的内容：`pnpm build && pnpm check:pack`。它会打包两个包，并在以下情况失败：plugin 打包后的清单里仍有 `workspace:` 范围、写的 core 版本与打包出的不一致、某个 `exports` 目标不在 tarball 里。CI 运行同样的检查（[`ci.yml`](../../.github/workflows/ci.yml) 的 `pack` 任务）。
+1. 修改 `packages/core/package.json`、`packages/plugin/package.json` 和根目录 `package.json` 的 `version`，根目录那份还要改它依赖的 `@kirkchinese/harness-forge` 的版本（四处保持一致），在 [`CHANGELOG.md`](../../CHANGELOG.md) 里记录这次发布，CI 通过后合并到 `main`。
+2. 检查将要发布的内容：`pnpm build && pnpm check:pack`。它会打包两个包，并在以下情况失败：plugin 打包后的清单里仍有 `workspace:` 范围、写的 core 版本与打包出的不一致、某个 `exports` 目标不在 tarball 里。它也检查根目录的包，也就是在 DSH 里填 GitHub 地址时装到的那个。CI 运行同样的检查（[`ci.yml`](../../.github/workflows/ci.yml) 的 `pack` 任务）。
 3. 针对支持的各个 DSH 版本运行 `pnpm e2e`。
-4. 按依赖顺序发布两个包，先 core 后 plugin：`pnpm publish -r --access public`（pnpm 会先发布被依赖的包；先加 `--dry-run` 试一次，预发布版本加 `--tag next`）。
+4. 按依赖顺序发布两个包，先 core 后 plugin：`pnpm publish -r --access public`（pnpm 会先发布被依赖的包；先加 `--dry-run` 试一次，预发布版本加 `--tag next`）。合并后马上发布：`main` 上的根目录包写的就是这个版本，npm 上还没有它时，用 GitHub 地址安装会失败。
 5. 打标签（`git tag v<version>`）并推送标签。
 6. 包改名时，把旧包名标为弃用，让安装者看到新名字：
 
