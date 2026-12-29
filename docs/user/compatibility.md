@@ -198,6 +198,8 @@ What Harness Forge installed is recorded in `.harness-forge/state.json` of the p
 
 ## Status line
 
+![claude-hud's status line under DSH's message box, drawn by Harness Forge from your Claude Code statusLine](../assets/statusline.en.webp)
+
 Claude Code's [status line](https://code.claude.com/docs/en/statusline) runs in the **Harness Forge status line** row and shows under the message box of the conversation you are looking at, one line by default (**+N** shows the others). It comes from your migrated Claude Code settings (`statusLine` in `~/.claude/settings.json`) or, when those are not migrated, from a migrated plugin your settings' `statusLine` runs, such as claude-hud after its `/hud` setup. One line is active, your own setting first. **Settings → Status line** switches it off.
 
 - **One line, also with an adapter.** While an enabled adapter brings the status line part (`harnessForge.ports`) or provides the `status-line` capability (`harnessForge.provides`), Harness Forge draws no line: the part shows as provided by that adapter, and Settings says Harness Forge draws the line itself once the adapter is removed.

@@ -1,212 +1,185 @@
-<p align="center">
-  <img src="docs/assets/logo.png" width="120" alt="Harness Forge">
-</p>
-
-<h1 align="center">Harness Forge</h1>
-
-<p align="center">
-  <b>Use your plugins and settings from Claude Code, Codex and five other coding agents in <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>.</b>
-</p>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner.en.dark.webp">
+    <img src="docs/assets/banner.en.webp" width="100%" alt="Harness Forge: every other agent's plugins? Yoink.">
+  </picture>
+</h1>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@kirkchinese/harness-forge"><img src="https://img.shields.io/npm/v/@kirkchinese/harness-forge?label=npm&color=4d6bfe" alt="npm"></a>
-  <a href="https://github.com/kirkchinese/harness-forge/actions/workflows/ci.yml"><img src="https://github.com/kirkchinese/harness-forge/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/kirkchinese/harness-forge/actions/workflows/e2e.yml"><img src="https://github.com/kirkchinese/harness-forge/actions/workflows/e2e.yml/badge.svg" alt="E2E"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"></a>
-  <a href="https://awesome-dsh-plugin.com"><img src="https://awesome-dsh-plugin.com/badge.svg" alt="Awesome DSH Plugin"></a>
+  <b>A migration plugin made for <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> (DSH).</b><br>
+  It brings your plugins, skills, commands, agents, MCP servers and settings from Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Copilot CLI and Kimi Code into DSH. Unfinished conversations from Claude Code, Codex and OpenCode can go on there too.<br>
+  Never used any of them? You can open plugin marketplaces right in DSH.
 </p>
 
-<p align="center">English · <a href="README.zh.md">中文</a></p>
+<p align="center">
+  <a href="https://www.npmjs.com/package/@kirkchinese/harness-forge"><img src="https://img.shields.io/npm/v/@kirkchinese/harness-forge?label=npm&color=4d6bfe" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/@kirkchinese/harness-forge"><img src="https://img.shields.io/npm/dm/@kirkchinese/harness-forge?label=downloads&color=ff6a00" alt="Downloads per month"></a>
+  <a href="https://github.com/kirkchinese/harness-forge"><img src="https://img.shields.io/github/stars/kirkchinese/harness-forge?style=flat&label=stars&color=f4c430" alt="GitHub stars"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Funpkg.com%2F%40kirkchinese%2Fharness-forge%2Fpackage.json&query=%24.engines.dsh&label=DSH&color=2a30bd" alt="Supported DSH versions"></a>
+  <a href="https://github.com/kirkchinese/harness-forge/actions/workflows/e2e.yml"><img src="https://img.shields.io/github/actions/workflow/status/kirkchinese/harness-forge/e2e.yml?branch=main&label=tests%20in%20real%20DSH" alt="Tests in a real DSH"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/kirkchinese/harness-forge?color=22a565" alt="MIT license"></a>
+</p>
 
-![Harness Forge in DSH: the overview of the Claude Code and Codex plugins found on this computer, with the plugin list beside it](packages/plugin/docs/hero.en.webp)
+<p align="center">
+  English · <a href="README.zh.md">中文</a>
+  &nbsp;|&nbsp;
+  <a href="#install">Install</a> · <a href="#what-it-does">Features</a> · <a href="#what-changes">What changes</a> · <a href="#why-its-worth-it">Why</a> · <a href="#trouble-installing">Trouble installing?</a> · <a href="docs/user/tested-plugins.md">Does my plugin work?</a>
+</p>
+
+![Demo: add Harness Forge in DSH and enable it; it finds 8 things from Claude Code and Codex, "Migrate everything" brings them in, and typing / in a chat offers the commands](docs/assets/demo.en.gif)
+
+<p align="center"><sub>The real app, with the waiting cut out.</sub></p>
+
+## What it does
+
+- **Moves in with one click.** It finds the plugins and settings of the other tools on this computer; **Migrate everything** puts them to work in DSH. What you have in several tools comes over once.
+- **Installs their plugins directly.** Eight marketplaces from Anthropic, OpenAI, Cursor and GitHub are listed, with more than 3,400 plugins, and you don't need the original tools. A GitHub address or an npm package works too.
+- **Picks up old conversations.** Import sessions from Claude Code, Codex and OpenCode and go on where you stopped.
+- **Supplies what plugins rely on.** Browser control is one click away, and so is computer use on Linux; macOS and Windows use the one built into DSH. Claude Code's status line and language servers (LSP, which show the model the errors its edits cause) are connected too. Each is installed once and shared by every plugin.
+- **Tells you up front what works.** Every plugin is split into parts, marked as working, partly working or not possible, with the reason. Switch off the parts you don't want.
+- **Lets AI do the rest.** For a part DSH has nothing for, press **Fill with AI**: DSH's creation mode writes a small plugin for it, installs it and checks it.
+
+## What changes
+
+| | Without | With Harness Forge |
+|---|---|---|
+| You want a Claude Code or Codex plugin | Wait for someone to port it, then watch the port fall behind | The original runs, and follows when the original tool updates it |
+| You never installed those tools | Install one first and learn to set it up | Open their marketplaces in DSH and press Install |
+| Your own commands, agents, permission rules, global `CLAUDE.md` | Write them again for DSH | They come along |
+| An unfinished conversation | It stays in the old tool | Import it and continue |
+| Several plugins need a browser | An adapter for each | Installed once, shared by all |
+| Will the plugin work at all? | Install it and hope | Marked part by part, with the reason |
+
+## Why it's worth it
+
+- **No fresh start.** Your rules, commands, agents and unfinished conversations carry on in DSH. The original tools stay as they are, so you can use both.
+- **Better work.** Good skills raise pass rates: in [SkillsBench](https://arxiv.org/abs/2602.12670), an independent benchmark, DeepSeek V4 Pro went from 26.9% to 50.1% of tasks passed with curated skills (measured in OpenHands, not DSH). We ran our own comparison in DSH: DeepSeek V4.1 Flash wrote a function that checks email addresses, 15 times per group. Without a plugin it never wrote a test. With superpowers brought over, it wrote the test first in 14 runs. The price is about 7 times the tokens. [How we tested](docs/user/superpowers-test.md)
+- **Straight answers.** We installed, used and removed 90 public plugins: 72 work (9 of them without starting their MCP servers), 15 in part. [Every result, with the reasons and what was not covered](docs/user/tested-plugins.md).
+- **Easy to undo.** Switch off, undo or uninstall at any time. Install it again and what you brought over is still there.
 
 <table align="center">
-  <tr><td colspan="7" align="center"><sub>Brings plugins and settings from</sub></td></tr>
+  <tr><td colspan="6" align="center"><sub>Tested and working in DSH, among others</sub></td></tr>
   <tr>
-    <td align="center"><a href="https://github.com/anthropics/claude-code"><img src="docs/assets/logos/claude-code.svg" width="56" height="56" alt="Claude Code"/><br/><b>Claude Code</b></a></td>
-    <td align="center"><a href="https://github.com/openai/codex"><img src="docs/assets/logos/codex.svg" width="56" height="56" alt="Codex"/><br/><b>Codex</b></a></td>
-    <td align="center"><a href="https://opencode.ai"><img src="docs/assets/logos/opencode.svg" width="56" height="56" alt="OpenCode"/><br/><b>OpenCode</b></a></td>
-    <td align="center"><a href="https://github.com/google-gemini/gemini-cli"><img src="docs/assets/logos/gemini-cli.svg" width="56" height="56" alt="Gemini CLI"/><br/><b>Gemini CLI</b></a></td>
-    <td align="center"><a href="https://cursor.com"><img src="docs/assets/logos/cursor.svg" width="56" height="56" alt="Cursor"/><br/><b>Cursor</b></a></td>
-    <td align="center"><a href="https://github.com/github/copilot-cli"><img src="docs/assets/logos/copilot-cli.svg" width="56" height="56" alt="Copilot CLI"/><br/><b>Copilot CLI</b></a></td>
-    <td align="center"><a href="https://www.kimi.com/code"><img src="docs/assets/logos/kimi-code.svg" width="56" height="56" alt="Kimi Code"/><br/><b>Kimi Code</b></a></td>
+    <td align="center"><a href="https://github.com/anthropics/claude-plugins-official"><img src="docs/assets/logos/claude-code.svg" width="44" height="44" alt=""><br><sub><b>Anthropic's official plugins</b></sub></a><br><sub>38 of them</sub></td>
+    <td align="center"><a href="https://github.com/obra/superpowers"><img src="docs/assets/logos/superpowers.svg" width="44" height="44" alt=""><br><sub><b>Superpowers</b></sub></a></td>
+    <td align="center"><a href="https://github.com/blazickjp/arxiv-mcp-server"><img src="docs/assets/logos/arxiv.svg" width="44" height="44" alt=""><br><sub><b>arXiv MCP</b></sub></a></td>
+    <td align="center"><a href="https://github.com/ChromeDevTools/chrome-devtools-mcp"><img src="docs/assets/logos/chrome-devtools.svg" width="44" height="44" alt=""><br><sub><b>Chrome DevTools</b></sub></a></td>
+    <td align="center"><a href="https://github.com/jgraph/drawio-mcp"><img src="docs/assets/logos/drawio.svg" width="44" height="44" alt=""><br><sub><b>draw.io</b></sub></a></td>
+    <td align="center"><a href="https://github.com/openai/plugins/tree/main/plugins/zotero"><img src="docs/assets/logos/zotero.svg" width="44" height="44" alt=""><br><sub><b>Zotero</b></sub></a></td>
   </tr>
 </table>
-
-<table align="center">
-  <tr><td colspan="6" align="center"><sub>Tested in DSH</sub></td></tr>
-  <tr>
-    <td align="center"><a href="https://github.com/anthropics/claude-plugins-official"><img src="docs/assets/logos/claude-code.svg" width="56" height="56" alt="Claude Code official plugins"/><br/><b>Official plugins</b></a><br/><sub>8 Claude Code plugins</sub></td>
-    <td align="center"><a href="https://github.com/obra/superpowers"><img src="docs/assets/logos/superpowers.svg" width="56" height="56" alt="Superpowers"/><br/><b>Superpowers</b></a></td>
-    <td align="center"><a href="https://github.com/blazickjp/arxiv-mcp-server"><img src="docs/assets/logos/arxiv.svg" width="56" height="56" alt="arXiv MCP Server"/><br/><b>arXiv MCP</b></a></td>
-    <td align="center"><a href="https://github.com/ChromeDevTools/chrome-devtools-mcp"><img src="docs/assets/logos/chrome-devtools.svg" width="56" height="56" alt="Chrome DevTools MCP"/><br/><b>Chrome DevTools</b></a></td>
-    <td align="center"><a href="https://github.com/jgraph/drawio-mcp"><img src="docs/assets/logos/drawio.svg" width="56" height="56" alt="draw.io MCP"/><br/><b>draw.io</b></a></td>
-    <td align="center"><a href="https://github.com/openai/plugins/tree/main/plugins/zotero"><img src="docs/assets/logos/zotero.svg" width="56" height="56" alt="Zotero"/><br/><b>Zotero</b></a></td>
-  </tr>
-</table>
-
-<p align="center"><sub>Checked live on 2026-12-28 with the Harness Forge 0.7 candidate: of 90 plugins in seven harnesses, 72 work in full and 15 in part; one, written for OpenCode V2, does not load yet. <a href="docs/user/tested-plugins.md">What was checked, versions, and what is missing</a> · Logos and names belong to their owners; showing them is not an endorsement.</sub></p>
-
-## Why
-
-Most plugin authors write for one harness. Harness Forge is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) plugin that reads the plugins you already have and runs them in DSH:
-
-- **Claude Code** fully: plugins, marketplaces, your `~/.claude` and a project's `.claude/`, with its status line and its plugins' language servers.
-- **Codex** and **OpenCode**: plugins, your own settings, OpenCode projects and code plugins.
-- **Gemini CLI, Cursor, GitHub Copilot CLI** and **Kimi Code**: the skills, commands, agents and MCP servers of your plugins and your own settings, and the instructions they add to every session. Their hooks do not run yet.
-- **Once, not twice**: a plugin, skill or MCP server you have in several harnesses is imported once, from the copy that runs best here. You can choose another.
-- **Straight from the internet**: paste a Claude Code, Codex, Cursor or Copilot CLI marketplace (`owner/repo`, a git URL or a `marketplace.json` URL, also a Kimi Code catalogue), a single plugin repository, or an OpenCode npm package, then confirm and install. You don't need the original harness. Anthropic's, OpenAI's, Cursor's and GitHub's marketplaces are listed ready to open.
-- **Any harness that uses the common formats**: `SKILL.md` skills, MCP JSON, `AGENTS.md`. Add a folder of skills (with an optional `.mcp.json`) to the plugin folders and it is read as one plugin. DSH already loads `~/.agents/skills` itself.
-
-It converts at run time through DSH's public extension points. Your original installation stays as it is, and Harness Forge adds something to your DSH profile only when you press the button for it: a provider under **Capabilities**, or dsh-chat-import. Parts DSH has no equivalent for are listed with the reason, and **Fill with AI** can write an adapter for them.
-
-![Get plugins: one field for a repository, URL or npm package, Anthropic's and OpenAI's marketplaces as cards, and a marketplace already on this computer](docs/assets/get-plugins.en.webp)
 
 ## Install
 
-You need DSH 0.2.2-rc.3 or later and Node.js 22.19+ or 24+, on Windows, Linux or macOS.
+> **First plugin in DSH?** In the desktop app, go straight to step 1. Otherwise install pnpm first, which DSH downloads plugins with: open a terminal (on Windows, search for `cmd` in the Start menu; on macOS, open Terminal) and run `npm install -g pnpm` once. Not sure? Skip this, and come back if the page shows an error with `pnpm` in it.
 
-In DSH, open **Plugins › Add plugin**, enter `@kirkchinese/harness-forge` and install. It goes into the profile you are using.
+The rest is a few clicks in DSH:
 
-Or from a terminal, for the main profile that `dsh web` runs:
+1. Open DSH, choose **Plugins** on the left, then **Add plugin** at the top right.
+2. Paste this name and press **Install**:
 
-```sh
-dsh plugin --profile web add @kirkchinese/harness-forge
+   ```text
+   @kirkchinese/harness-forge
+   ```
+
+3. When it says "Installed", press **Enable now**. No restart needed: **Harness Forge** appears on the left.
+4. Open **Harness Forge** and press **Migrate everything**. Start a new session and use what you brought.
+
+![Install steps: 1 Plugins on the left, 2 Add plugin at the top right, 3 enter @kirkchinese/harness-forge, 4 Install](docs/assets/install.en.webp)
+
+In step 2 you can also paste this project's GitHub address. You get the same plugin, but to update it you uninstall it and install it again:
+
+```text
+https://github.com/kirkchinese/harness-forge
 ```
 
-then start DSH again. For another profile, put its name in place of `web`; the desktop app installs through **Plugins › Add plugin** only.
+<details>
+<summary><b>Other ways: let DSH do it, the community market, the command line</b></summary>
 
-## Quick start
+- **Let DSH do it.** Send "install the plugin @kirkchinese/harness-forge" in a chat. It asks before it installs; press **Allow once**.
+- **Community market.** With [dsh-market](https://github.com/dsh-market/dsh-market) installed, open **Plugins › Plugin Market**, search for `harness-forge` and press **Install**.
+- **Command line.** DSH may keep running; it loads the plugin after a few seconds.
 
-1. **Open Harness Forge** in the DSH sidebar. Its list and **Overview** show the plugins of every harness found on this computer, plus your own settings in each. Each part is marked as working, partly working or not possible, with the reason.
-2. **Migrate.** Press **Migrate all**, or migrate one plugin at a time. You can switch single parts off or undo a migration later on the plugin's page.
-   No Claude Code here? Under **Get plugins**, open a marketplace such as `anthropics/claude-plugins-official`, or paste `owner/repo` or an npm package, and install from the internet.
-3. **Work.** Start a session. Skills are in the skill catalog, commands are in the `/` menu, agents can take delegated tasks, and hooks fire on their events.
+  ```sh
+  dsh plugin --profile web add @kirkchinese/harness-forge
+  ```
 
-![A DSH session with superpowers migrated from Claude Code: its SessionStart hook injects the startup prompt and the model loads the brainstorming skill](docs/assets/superpowers.en.webp)
+  If you start DSH with `npx`, write `npx @deepseek-ai/dsh` in place of `dsh`. `web` is the profile `dsh web` uses; put another profile's name in its place. For the desktop app, install in the page: the command installs into `web`, which the desktop app does not use.
 
-*A real DSH session: superpowers, migrated from Claude Code. Its SessionStart hook injects the startup prompt, and the model loads the brainstorming skill on its own.*
+</details>
 
-More in the [quick start](docs/user/quickstart.md).
+You need DSH 0.2.2-rc.3 or later (tested up to 0.4.0-rc.1), on Windows, macOS or Linux; any Node.js that runs DSH will do. On Windows, hooks need [Git for Windows](https://git-scm.com/downloads/win), as in Claude Code.
 
-## What carries over
+### Trouble installing?
 
-| From the original harness | In DSH |
+| What you see | What to do |
 |---|---|
-| Skills (`SKILL.md`) | In DSH's skill catalog, served from where they are installed. `${CLAUDE_SKILL_DIR}`, `${CLAUDE_PLUGIN_ROOT}` and `` !`command` `` are expanded; `allowed-tools`, `model`, `effort` and `context: fork` apply |
-| Slash commands | `/<plugin>-<command>`. `$ARGUMENTS`, `$0`, named arguments, `!` commands and `@file` work as in Claude Code. Codex prompts, OpenCode commands and Gemini CLI's TOML commands too |
-| Subagents | DSH agent presets with their own prompt, tool list, model, skills, MCP servers and `maxTurns`, offered through one delegation tool |
-| Hooks | Claude Code and Codex hooks from plugins, settings and skill/agent/command frontmatter, run by one broker. Matchers see the original tool names (`Bash`, `Edit`, …) |
-| MCP servers | stdio, Streamable HTTP and SSE, with OAuth sign-in. Claude Code tool names are kept (`mcp__plugin_<plugin>_<server>__<tool>`) |
-| Code plugins | Claude Code mods, and OpenCode plugins, each in its own Bun process |
-| Status line | Claude Code's, from your settings or a plugin such as claude-hud, under the message box |
-| Language servers | Those of Claude Code plugins: an `LSP` tool for the model, and the new errors of each edit. They run in folders you trust; you install the server program yourself, as in Claude Code |
-| Your own setup | Skills, commands, agents, MCP servers, hooks, settings and permission rules from `~/.claude` and `~/.codex`, and a project's `.claude/`; MCP servers, skills, agents and commands of the other harnesses |
-| Instruction files | The ones DSH does not read itself: `~/.claude/CLAUDE.md`, `.claude/CLAUDE.md`, `@path` imports, Codex's global `AGENTS.md`, `GEMINI.md`, Cursor rules that always apply, …; the same text once |
-| Session history | Claude Code, Codex and OpenCode sessions, imported as DSH sessions you can continue |
+| `spawn pnpm ENOENT`, or "pnpm was not found" | This computer has no pnpm yet. Run `npm install -g pnpm` in a terminal (with `sudo` in front if macOS or Linux says permission denied), then press **Install** again. DSH needs no restart |
+| The terminal says "running scripts is disabled on this system" | PowerShell on Windows blocks `npm` by default. Search for `cmd` in the Start menu, open Command Prompt and run the command there |
+| "Cannot access GitHub" or "GitHub connection timed out" | Enter the package name `@kirkchinese/harness-forge` instead; it does not go through GitHub |
+| It stays at "Installing the plugin…" | Press **Cancel install**, choose another **Registry** under the field and install again: from "Official npm registry" to "Mainland China mirror", or the other way round |
+| You got an older version | For the first day after a release, pnpm holds the new version back. Update a day later; or uninstall it and enter `@kirkchinese/harness-forge@<version>`, with the latest version from the npm badge at the top |
+| No Harness Forge on the left | Reload the page; if it is still missing, restart DSH |
 
-![claude-hud's status line under DSH's message box, drawn by Harness Forge from your Claude Code statusLine](docs/assets/statusline.en.webp)
+Still stuck? [Open an issue](https://github.com/kirkchinese/harness-forge/issues/new/choose) with the text under **Show install details**.
 
-## What does not carry over
+**Update:** open **Plugins** and choose **Harness Forge** in the list; when there is a new version, press **Update to …** (DSH 0.4 and later). You don't have to uninstall it first, whatever the install window says. Only in an older DSH, or when you installed by the GitHub address, uninstall it and install it again.
 
-Every part that cannot fully run says why on its plugin's page; what your plugins need from DSH is under **Capabilities**. The reasons come from these limits:
+**Uninstall:** press **Uninstall** on the same page (in the **⋯** menu from DSH 0.4 on). What you brought over is remembered for the next install.
 
-- **UI surfaces** (themes, workflows, monitors, MCP apps) have no direct DSH equivalent. **Fill with AI** can write one.
-- **Hooks of Gemini CLI, Cursor, Copilot CLI and Kimi Code** do not run yet; those of Claude Code and Codex do.
-- **Parts bound to their own app.** Codex's browser and computer-use runtime answers only the Codex app, so it is not started. **Capabilities** offers what can stand in for it.
-- **Output styles** are added to the system prompt. They cannot remove DSH's own coding instructions.
-- **Hook events DSH never raises** do not fire. `PreCompact` hooks run, but cannot hold back a compaction.
-- **Hook handler types** other than `command`, `http`, `mcp_tool`, `prompt` and `agent` stay inert.
-- **Unmapped plugin parts**: `bin/` executables are listed, not run. A plugin's `userConfig` options are asked for in **Configure** and fill `${user_config.KEY}` in its MCP servers, exec-form hooks, and skill and agent text (a sensitive option shows as `[sensitive option KEY]` there, never its value). Command text does not substitute it yet.
-- **Code plugins** use a compatibility layer for their host API. A call outside the supported part of that API fails, and plugins written only for OpenCode V2 (`Plugin.define`) do not load yet.
-- **Codex app connectors** are hosted by OpenAI and only work signed in there. Where the service has an official MCP server, its address is shown instead.
-- An MCP server with neither a command nor a URL, or one that uses `${user_config.KEY}` for an option the plugin does not declare, is marked not possible and not started. A `statusLine` in `plugin.json` is noted, not migrated: Claude Code does not read it there.
+## What comes along
 
-Details in [compatibility](docs/user/compatibility.md).
+| What | In DSH | From |
+|---|---|---|
+| Skills (`SKILL.md`) | The model loads them when it needs them | All seven |
+| Slash commands | Type `/` and choose, for example `/commit-commands-commit` (plugin name, then command name) | All seven |
+| Agents (subagents) | Tasks can be delegated to them | All seven |
+| MCP servers | Local and remote, with sign-in | All seven |
+| Instruction files | The ones DSH does not read itself: your global `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, … | All seven |
+| Hooks | Run at the matching moments | Claude Code, Codex |
+| Permission rules | Still hold for tool calls | Claude Code, Codex |
+| Conversations | DSH sessions you can continue | Claude Code, Codex, OpenCode |
+| Code plugins | Run in a compatibility layer | Claude Code's mods, OpenCode |
+| Status line | Shown under the message box | Claude Code |
+| Language servers (LSP) | The model sees the new errors of its edits. You install the server program yourself, and it runs only in folders you trust, as in Claude Code | Claude Code |
 
-## Fill with AI
+How each kind connects to DSH is described in [compatibility](docs/user/compatibility.md).
 
-Next to a gap an adapter could fill, **Fill with AI** writes a task brief for that part: the original's files, why it cannot run, the nearest DSH extension points and how to check the result. It then opens a session in DSH's own creation mode (agent preset `cordis`) with that brief. The agent there builds a local DSH plugin, installs it in your profile and checks it. What several plugins need from their host is written once, for all of them. Publishing it is up to you, under your own npm scope. See [porting](docs/user/porting.md).
+**What does not come along yet:**
 
-## Rows
-
-Harness Forge is one npm package with several plugin rows. Each row can be switched off on its own in DSH's **Plugins** page; a row that fails to start is logged and the others keep running. Every row needs the main **Harness Forge** row.
-
-| Row | What it does |
-|---|---|
-| Harness Forge (`harness-forge`) | Discovery, migration, undo and removal; imported settings; `/harness` and the `harness_*` model tools |
-| Skills | Imported `SKILL.md` skills and their frontmatter |
-| Commands | Imported slash commands and Claude Code output styles (`/output-style`) |
-| Agents | Imported agents as DSH agent presets |
-| Hooks | Claude Code and Codex hooks, Codex `notify` and global instructions |
-| MCP servers | Imported MCP servers and their sign-in |
-| Claude Code mods | Claude Code mods, one engine per session |
-| OpenCode plugins | OpenCode code plugins in Bun |
-| Instructions | Instruction files DSH does not read itself, and the text other harnesses add to every session; leaves Claude Code's and Codex's files to Recollect when it is installed |
-| Sessions | Importing Claude Code, Codex and OpenCode sessions |
-| Porting | **Fill with AI** |
-| Workbench | The **Harness Forge** page in the sidebar |
-| Status line | Claude Code's status line under the message box |
-| Code intelligence | Plugins' LSP servers, the `LSP` tool and diagnostics after edits |
-
-Turning a row off removes what it mounted; the parts it served show as inactive in the workbench. See [architecture](docs/architecture/overview.md).
-
-## Works well with
-
-Separate, optional DSH plugins. Harness Forge uses them when they are installed:
-
-- [Capability catalog](https://github.com/kirkchinese/dsh-capability-catalog) (`@kirkchinese/dsh-capability-catalog`): imported stdio MCP servers go through its compact index.
-- [Recollect](https://github.com/kirkchinese/DSH-Recollect) (`@kirkchinese/dsh-recollect`): memory and instruction files; Harness Forge leaves Claude Code's and Codex's instruction files to it.
-- [dsh-chat-import](https://github.com/Nwflower/dsh-chat-import) (`dsh-chat-import`): imports conversations from Claude Code, Codex, OpenCode and 40+ other agents as DSH sessions you can continue. Harness Forge's session import steps aside for it; **Install** on the line at the top of **Import sessions** installs it through DSH's plugin manager.
+- Hooks of Gemini CLI, Cursor, Copilot CLI and Kimi Code do not run yet.
+- Parts that answer only their own app, such as the Codex app's browser and computer use. **Capabilities** offers what can stand in for them.
+- Plugins installed from Cursor's own marketplace are not found by themselves, because Cursor does not say where it keeps them. Install them again under **Get plugins**.
+- Themes, workflows and similar interfaces have no place in DSH. **Fill with AI** can try to rebuild them.
+- Plugins written only for OpenCode V2 do not load yet.
 
 ## Safety
 
-Migrated hooks, MCP servers and plugin code run with your permissions, as they do in their original harness. Migrate only plugins you trust. Before a plugin from the internet is installed, Harness Forge shows its source, exact commit and parts, and warns about parts that run code. On Windows, hooks run in Git Bash (as in Claude Code); elsewhere in bash.
+The hooks, MCP servers and plugin code you bring run with your permissions, as in their original tool, so bring only plugins you trust. Before installing from the internet, Harness Forge shows the source, the exact commit and the parts, and warns about the ones that run code. Please report vulnerabilities privately, as [SECURITY](SECURITY.md) describes.
 
-## Vision
+## Works well with
 
-A plugin written for one agent harness should work in DSH as it is, with nothing for its author to change. Four goals lead there:
+Separate, optional DSH plugins that Harness Forge works with when they are installed:
 
-1. **Write once, use in DSH.** Plugins for other coding agents and in the common formats run in DSH unchanged. *Today: seven harnesses are read, and a part DSH has no equivalent for is listed with the reason.*
-2. **Compatibility you can check.** Each harness's plugin contract is written down as data, with the documentation it comes from, and every plugin of the marketplaces Harness Forge lists is read against it every week, with the results published as a compatibility report. *Today: the check reads about 2,700 plugins each week; its report is a CI artifact for now.*
-3. **Gaps filled together.** Adapters that **Fill with AI** writes for what DSH lacks are shared and reused, growing into a library anyone can install. *Today: adapters are written and installed locally; sharing them comes next.*
-4. **Every part of every harness.** *Today: the hooks of Gemini CLI, Cursor, Copilot CLI and Kimi Code are missing; they are a good place to begin.*
+- [dsh-chat-import](https://github.com/Nwflower/dsh-chat-import): conversations from many more tools.
+- [Recollect](https://github.com/kirkchinese/DSH-Recollect): a memory system compatible with Claude Code's.
+- [Capability catalog](https://github.com/kirkchinese/dsh-capability-catalog): with many MCP tools, the model no longer gets every definition in every request.
 
-Help with any of these is welcome: see [Contributing](#contributing) and the issues labelled [help wanted](https://github.com/kirkchinese/harness-forge/labels/help%20wanted).
+## Help finish it
 
-## Contributing
+There is one goal: **a plugin written for any coding agent runs in DSH, with nothing for its author to change.** Today plugins of seven tools can be read, and a weekly check reads [more than 3,400 real ones](docs/user/tested-plugins.md#the-weekly-check) to find what Harness Forge gets wrong. That is more than one person can finish, so help is welcome:
 
-Contributions are welcome, and many don't need much code. The easiest ways in:
+- **Give it a star ⭐.** It takes a second and helps other DSH users find it.
+- **Tell us which plugin doesn't work** with a [plugin report](https://github.com/kirkchinese/harness-forge/issues/new?template=plugin-compat.yml). Ones that do work are welcome in [#16](https://github.com/kirkchinese/harness-forge/issues/16).
+- **Connect the hooks of four tools.** If you know Gemini CLI, Cursor, Copilot CLI or Kimi Code, this is the best place to begin.
+- **Something else?** See [help wanted](https://github.com/kirkchinese/harness-forge/labels/help%20wanted) and [CONTRIBUTING](CONTRIBUTING.md).
 
-- **Report a plugin that doesn't work** in DSH, with what Harness Forge shows for it and the report **Diagnostics** gives you to copy.
-- **Add a plugin or repository to the corpus** in [`sources.json`](scripts/corpus-check/sources.json), so Forge's real code reads it every week.
-- **Write an adapter** for a gap, as its own DSH plugin. See [porting](docs/user/porting.md).
-- **Keep up with new DSH releases.**
-
-Start with [CONTRIBUTING](CONTRIBUTING.md). Report vulnerabilities privately, as [SECURITY](SECURITY.md) describes. Thanks to [HollowMan6](https://github.com/HollowMan6) for DSH 0.2.x support ([#3](https://github.com/kirkchinese/harness-forge/pull/3)).
+Thanks to [HollowMan6](https://github.com/HollowMan6), [Beehtrix](https://github.com/Beehtrix), [TerinAd](https://github.com/TerinAd) and [Pybsama](https://github.com/Pybsama) for their contributions.
 
 ## Documentation
 
-[Quick start](docs/user/quickstart.md) · [Compatibility](docs/user/compatibility.md) · [Porting](docs/user/porting.md) · [Architecture](docs/architecture/overview.md) · [Development](docs/contributing/development.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
-
-## Development
-
-```sh
-pnpm install
-pnpm build       # core, plugin and the workbench bundle
-pnpm typecheck
-pnpm test
-pnpm e2e         # real DSH on PATH, scripted model, in-repo fixtures
-```
-
-| Package | Role |
-|---|---|
-| [`packages/core`](packages/core) (`@kirkchinese/harness-forge-core`) | Pure logic: dialect scanning, component model, planning, assessment, instruction discovery, session parsing, port briefs |
-| [`packages/plugin`](packages/plugin) (`@kirkchinese/harness-forge`) | The DSH plugin and its rows |
-| [`packages/testkit`](packages/testkit) | Private end-to-end smoke test |
-
-See [development](docs/contributing/development.md), and [CONTRIBUTING](CONTRIBUTING.md) for how to send a change.
+[Quick start](docs/user/quickstart.md) · [Does my plugin work?](docs/user/tested-plugins.md) · [Compatibility](docs/user/compatibility.md) · [Fill with AI](docs/user/porting.md) · [Architecture](docs/architecture/overview.md) · [Development](docs/contributing/development.md) · [Changelog](CHANGELOG.md)
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). This is a community project, not affiliated with DeepSeek or the makers of the tools above. Logos and names belong to their owners ([sources](docs/assets/logos/SOURCES.md)).

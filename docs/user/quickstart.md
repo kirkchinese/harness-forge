@@ -6,7 +6,9 @@ English · [中文](quickstart.zh.md)
 
 Requirements: DSH 0.2.2-rc.3 or later, Node.js 22.19+ or 24+. On Windows, hooks need Git Bash (it comes with Git for Windows), as in Claude Code. OpenCode code plugins need Bun: one on `PATH` or in `~/.bun` is used, otherwise Harness Forge installs one into its own data directory the first time it is needed (or set `BUN_PATH` to a Bun executable). Claude Code mods (hooks modules) are bundled with rolldown, which Harness Forge likewise installs with npm into its data directory when the first mod loads.
 
-In DSH, open **Plugins › Add plugin**, enter `@kirkchinese/harness-forge` and install. It goes into the profile you are using.
+In DSH, open **Plugins › Add plugin**, enter `@kirkchinese/harness-forge` (or this repository's address, `https://github.com/kirkchinese/harness-forge`), press **Install**, then **Enable now**. It goes into the profile you are using and needs no restart. DSH downloads plugins with pnpm: if the page says it was not found, run `npm install -g pnpm` once and press **Install** again (the desktop app has it built in).
+
+![Install steps: 1 Plugins on the left, 2 Add plugin at the top right, 3 enter @kirkchinese/harness-forge, 4 Install](../assets/install.en.webp)
 
 Or from a terminal, for the main profile that `dsh web` runs:
 
@@ -14,7 +16,7 @@ Or from a terminal, for the main profile that `dsh web` runs:
 dsh plugin --profile web add @kirkchinese/harness-forge
 ```
 
-then start DSH again. For another profile, put its name in place of `web`; the desktop app installs through **Plugins › Add plugin** only.
+A running DSH loads it after a few seconds. For another profile, put its name in place of `web`; the desktop app installs through **Plugins › Add plugin** only. More ways, updating, uninstalling and what to do when it fails: [README](../../README.md#install).
 
 **Harness Forge** now appears in the DSH sidebar. The workbench follows DSH's language (English or Chinese).
 

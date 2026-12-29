@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Harness Forge",
-    "description": "Use your plugins and settings from Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Copilot CLI and Kimi Code in DSH. Open Harness Forge in the sidebar to see what was found on this computer and migrate it. The other Harness Forge rows each run one kind of part and can be switched off on their own."
+    "description": "A migration plugin made for DSH. It brings your plugins, skills, commands, agents, MCP servers and settings from Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Copilot CLI and Kimi Code into DSH and lets you continue conversations from Claude Code, Codex and OpenCode; the original tools stay as they are. To use it, open Harness Forge in the sidebar and press Migrate everything. The other Harness Forge rows each run one kind of part and can be switched off on their own."
   }
 }

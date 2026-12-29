@@ -1,6 +1,6 @@
 # Logo sources
 
-The logos on the README's wall, downloaded on 2026-12-01 (Gemini CLI, Cursor, GitHub Copilot CLI and Kimi Code on 2026-12-27). Each SVG is the original mark placed unchanged (only scaled and filled with its brand colour) on a 56×56 white rounded tile, so it reads on light and dark themes.
+The logos on the README (its banner and the row of tested plugins), downloaded on 2026-12-01 (Gemini CLI, Cursor, GitHub Copilot CLI and Kimi Code on 2026-12-27). Each SVG is the original mark placed unchanged (only scaled and filled with its brand colour) on a 56×56 white rounded tile, so it reads on light and dark themes.
 
 | File | Shows | Source | Licence or terms |
 | --- | --- | --- | --- |

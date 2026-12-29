@@ -198,6 +198,8 @@ Harness Forge 安装过的内容记录在配置档的 `.harness-forge/state.json
 
 ## 状态行
 
+![claude-hud 的状态行显示在 DSH 输入框下方，由 Harness Forge 按你 Claude Code 的 statusLine 绘制](../assets/statusline.zh.webp)
+
 Claude Code 的[状态行](https://code.claude.com/docs/en/statusline)由 **Harness Forge 状态行** 行运行，显示在你正在查看的对话的输入框下方，默认只显示一行（点 **+N** 展开其余各行）。它来自你迁移的 Claude Code 设置（`~/.claude/settings.json` 里的 `statusLine`）；没有迁移设置时，来自你设置里 `statusLine` 运行的那个已迁移插件，比如完成 `/hud` 设置后的 claude-hud。同一时间只有一条状态行生效，你自己的设置优先。可以在 **设置 → 状态行** 里关掉。
 
 - **有适配器时也只有一条。** 已启用的适配器带来了这个状态行部分（`harnessForge.ports`），或提供 `status-line` 能力（`harnessForge.provides`）时，Harness Forge 不再显示状态行：这个部分显示为由该适配器提供，设置里会说明移除适配器后 Harness Forge 会自己显示。

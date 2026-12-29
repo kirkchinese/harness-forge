@@ -8,6 +8,12 @@ All notable changes to Harness Forge are documented here. The format follows [Ke
 
 - **Install by the GitHub address.** Entering `https://github.com/kirkchinese/harness-forge` in DSH under **Plugins › Add plugin** now installs Harness Forge; DSH refused it before, because the repository's root was no plugin. It brings the published package, so nothing is built and pnpm asks for no permission.
 
+### Changed
+
+- **The README is rewritten**, with a demo of the whole way from installing to using, and install instructions for people who have never added a plugin to DSH: with pictures, what to do when it fails, updating and uninstalling. The rows of the plugin are described in the [architecture](docs/architecture/overview.md) page.
+- **The plugin's description** on npm and on its page in DSH says what it is for, what it brings, what changes and what you gain.
+- **A page on a controlled test** of superpowers in DSH: what it changes in how the model works, what it costs, and what the test does not show ([superpowers test](docs/user/superpowers-test.md)).
+
 ## 0.7.0 - 2026-12-28
 
 Three more harnesses, a new page, and one answer for what plugins expect their host to have: a status line, language servers and the names of its tools now come from Harness Forge once, for every plugin that needs them. A plugin you use in several harnesses is imported once. Runs on DSH 0.2.2-rc.3 through 0.4.0-rc.1.

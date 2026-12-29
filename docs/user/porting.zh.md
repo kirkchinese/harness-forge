@@ -14,7 +14,7 @@ Harness Forge 自己不写适配器。它负责 **说明缺口**，然后交给 
 | --- | --- | --- |
 | `status-line` | Claude Code 的状态行（`statusLine`） | Harness Forge 的状态行；已启用的适配器已经在显示时由它显示 |
 | `code-intelligence` | Claude Code 的 `lspServers` | Harness Forge 的语言服务 |
-| `tool-names` | 提到 Claude Code 或 Codex 工具名（`Bash`、`TodoWrite`、`apply_patch` 等）的技能、命令和子代理 | Harness Forge：在正文后面附一段简短说明，写明这些工具在 DSH 里叫什么、哪些 DSH 没有 |
+| `tool-names` | 提到 Claude Code 或 Codex 工具名（`Bash`、`TodoWrite`、`apply_patch` 等）的技能、命令和子智能体 | Harness Forge：在正文后面附一段简短说明，写明这些工具在 DSH 里叫什么、哪些 DSH 没有 |
 | `computer-use` | 启用了桌面能力的 Codex 电脑操作运行时；调用 `mcp__computer-use__…` 的技能 | 在 DSH 电脑操作上注册的提供者：DSH 自带的电脑操作（macOS 和 Windows，在“插件 → 内置插件配置”里开关），其次是 DSH 发布在 npm 上的实验性 Cua Driver 提供者（Linux） |
 | `browser-control` | Codex 的 `browser`、`chrome`，以及只控制浏览器的 `unified-computer-use`；调用 Claude in Chrome 的技能 | 在 DSH 浏览器操作上注册的提供者（DSH 发布在 npm 上的实验性 Chrome DevTools、Playwright 或 Stagehand 提供者）；其次是已迁移的浏览器 MCP 服务；再其次是 **获取插件** 里的 chrome-devtools-mcp 插件 |
 | `hosted-connector` | Codex 的应用连接器（`.app.json`：Notion、Slack、Linear 等） | 服务方官方文档写明的 MCP 服务，由你在 DSH 里添加（插件 → 连接器） |

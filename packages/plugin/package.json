@@ -1,7 +1,7 @@
 {
   "name": "@kirkchinese/harness-forge",
   "version": "0.7.0",
-  "description": "Use your plugins and settings from Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Copilot CLI and Kimi Code in DSH",
+  "description": "A migration plugin made for DeepSeek Harness (DSH): use your plugins, skills, commands, agents, MCP servers and settings from Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Copilot CLI and Kimi Code, and continue Claude Code, Codex and OpenCode chats",
   "type": "module",
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",

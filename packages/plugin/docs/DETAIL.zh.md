@@ -2,13 +2,11 @@
 
 ![DSH 里的 Harness Forge：这台电脑上找到的 Claude Code 和 Codex 插件的总览，旁边是插件列表](hero.zh.webp)
 
-在 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）里使用你在 Claude Code、Codex、OpenCode、Gemini CLI、Cursor、Copilot CLI 和 Kimi Code 里的插件与设置：技能、斜杠命令、子代理、MCP 服务（stdio、HTTP、SSE、OAuth），Claude Code 和 Codex 的 hook，Claude Code 的 mods、状态行和语言服务器，OpenCode 代码插件，DSH 自己不读的指令文件，以及可以接着聊的历史会话。转换在运行时完成，原来的安装保持原样。
+**为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）设计的迁移插件**，把你在 Claude Code、Codex、OpenCode、Gemini CLI、Cursor、Copilot CLI 和 Kimi Code 里的东西搬进 DSH。
 
-在 DSH 里：打开 **插件 › 添加插件**，输入 `@kirkchinese/harness-forge`。也可以在终端里装到 `dsh web` 使用的主 profile：
-
-```sh
-dsh plugin --profile web add @kirkchinese/harness-forge
-```
+- **能搬什么：** 插件、技能、斜杠命令、智能体、MCP 服务（stdio、HTTP、SSE、OAuth）、你自己的设置和指令文件；Claude Code 和 Codex 的 hook；Claude Code、Codex 和 OpenCode 里可以接着聊的历史对话；Claude Code 的 mods、状态行和语言服务器；OpenCode 代码插件。
+- **和原来的区别：** 直接运行原来的插件，不用等人移植；没装过原来的工具，也能装它们的插件。每个部分在这里能不能用、为什么，都会标出来。
+- **好处：** 规则、命令和没聊完的对话都接得上；原来的工具保持原样，每次迁移都可以撤销。
 
 需要 DSH 0.2.2-rc.3 或更新版本、Node.js 22.19+ 或 24+；在 Windows 上，hook 在 Git Bash 里运行。
 

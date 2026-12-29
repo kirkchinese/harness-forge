@@ -215,6 +215,12 @@ For the Codex connectors, Harness Forge already helps where it can: its page nam
 - **Not tried:** Windows and macOS; plugins you sign in to; real model behaviour. The model was a scripted stand-in, so this page says a plugin's parts are loaded and offered and that its hooks and servers run, not that a model will use them well.
 - A plugin missing from this page was not checked. It may work.
 
+## The weekly check
+
+The 90 plugins above were really installed and used. Besides that, every Monday a job reads the plugins of the 8 marketplaces Harness Forge lists by default and of 4 single repositories, looking for parts that are read wrongly or missed. It **only reads files and runs no plugin's code**, so a plugin that is read correctly may still not work in DSH.
+
+On 2026-12-28 the 8 marketplaces listed 3,590 plugins and 3,449 of them were read; the others could not be downloaded at the time. With 5 from the single repositories, that makes 3,454. Every run is on [GitHub Actions](https://github.com/kirkchinese/harness-forge/actions/workflows/corpus.yml), and what it looks for is in the [development guide](../contributing/development.md#real-plugin-corpus-check).
+
 ## Report a plugin
 
 If a plugin doesn't work for you, or works and isn't listed, [open a plugin report](https://github.com/kirkchinese/harness-forge/issues/new?template=plugin-compat.yml). The form asks where the plugin comes from, which harness it was written for and what Harness Forge showed. The versions and the text under **Diagnostics**, and what the plugin's own page shows, help most.
