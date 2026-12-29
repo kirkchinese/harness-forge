@@ -94,9 +94,15 @@ https://github.com/kirkchinese/harness-forge
 ```
 
 <details>
-<summary><b>其他安装方式：让 DSH 自己装、社区插件市场、命令行</b></summary>
+<summary><b>其他安装方式：让 DSH 自己装、“发现”页、社区插件市场、命令行</b></summary>
 
 - **让 DSH 自己装。** 在对话里发一句“帮我安装插件 @kirkchinese/harness-forge”。动手前它会请你批准，点 **允许一次**。
+- **DSH 自带的“发现”页。** 先在 **插件** 里启用实验性的 **自定义插件索引**，再到 **发现** 页点 **添加索引源**，填下面这个地址，它是社区列表 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 的索引。然后搜 `harness-forge`，点 **安装**：
+
+  ```text
+  https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json
+  ```
+
 - **社区插件市场。** 装过 [dsh-market](https://github.com/dsh-market/dsh-market) 的话，打开 **插件 › 插件市场**，搜 `harness-forge`，点 **安装**。
 - **命令行。** 运行下面这行。DSH 开着也没关系，几秒后会自动加载：
 

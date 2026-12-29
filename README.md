@@ -94,9 +94,15 @@ https://github.com/kirkchinese/harness-forge
 ```
 
 <details>
-<summary><b>Other ways: let DSH do it, the community market, the command line</b></summary>
+<summary><b>Other ways: let DSH do it, the Discover page, the community market, the command line</b></summary>
 
 - **Let DSH do it.** Send "install the plugin @kirkchinese/harness-forge" in a chat. It asks before it installs; press **Allow once**.
+- **DSH's own Discover page.** Under **Plugins**, enable the experimental **Custom plugin indexes**. On the **Discover** tab, press **Add index source** and enter the address below, the index of the community list [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin). Then search for `harness-forge` and press **Install**:
+
+  ```text
+  https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json
+  ```
+
 - **Community market.** With [dsh-market](https://github.com/dsh-market/dsh-market) installed, open **Plugins › Plugin Market**, search for `harness-forge` and press **Install**.
 - **Command line.** DSH may keep running; it loads the plugin after a few seconds.
 
