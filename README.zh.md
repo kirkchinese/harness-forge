@@ -171,6 +171,8 @@ https://github.com/kirkchinese/harness-forge
 - [Recollect](https://github.com/kirkchinese/DSH-Recollect)：兼容 Claude Code 的记忆系统；
 - [能力目录](https://github.com/kirkchinese/dsh-capability-catalog)：MCP 工具很多时，不再每次都把全部定义发给模型。
 
+同作者的[自整理上下文](https://github.com/kirkchinese/dsh-self-curation)：上下文快满时，让模型自己决定留什么。
+
 ## 一起把它做完
 
 目标只有一个：**为任何一个编程工具写的插件，作者不用改一行，就能在 DSH 里跑。** 现在能读七个工具的插件，每周还会自动把 [3,400 多个真实插件](docs/user/tested-plugins.zh.md#每周的大范围检查)读一遍，找出读错的地方。这件事一个人做不完，欢迎搭把手：

@@ -171,6 +171,8 @@ Separate, optional DSH plugins that Harness Forge works with when they are insta
 - [Recollect](https://github.com/kirkchinese/DSH-Recollect): a memory system compatible with Claude Code's.
 - [Capability catalog](https://github.com/kirkchinese/dsh-capability-catalog): with many MCP tools, the model no longer gets every definition in every request.
 
+By the same author: [Self-curation](https://github.com/kirkchinese/dsh-self-curation) lets the model decide what stays when the context fills up.
+
 ## Help finish it
 
 There is one goal: **a plugin written for any coding agent runs in DSH, with nothing for its author to change.** Today plugins of seven tools can be read, and a weekly check reads [more than 3,400 real ones](docs/user/tested-plugins.md#the-weekly-check) to find what Harness Forge gets wrong. That is more than one person can finish, so help is welcome:
